@@ -24,7 +24,7 @@ struct V2IOSBookshelfView: View {
                 } else {
                     ForEach(bookshelf.books) { book in
                         Button {
-                            guard V2IOSBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                            guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
                             Task { await bookshelf.open(book) }
                         } label: {
                             V2IOSBookShelfRow(book: book, isCurrent: session.currentBook?.id == book.id)
@@ -217,7 +217,7 @@ private struct V2IOSNewBookSheet: View {
                     let created = await bookshelf.createBook(title: submittedTitle, world: submittedWorld)
                     creating = false
                     guard let created, session.currentBook?.id == created.id else { return }
-                    guard V2IOSBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                    guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
                     dismiss()
                 }
             }

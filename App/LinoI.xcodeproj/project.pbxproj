@@ -9,51 +9,53 @@
 /* Begin PBXBuildFile section */
 		A00000000000000000000001 /* LinoIApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000011 /* LinoIApp.swift */; };
 		A00000000000000000000002 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000012 /* Assets.xcassets */; };
-		A00000000000000000000101 /* LinoTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000121 /* LinoTheme.swift */; };
-		A00000000000000000000102 /* LinoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000122 /* LinoModels.swift */; };
+		65C46591C74D498F983A3714 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */; };
+		2871FC1298B95B6B633B4A2F /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F2714B11861F74B61EC79F /* LibraryModels.swift */; };
+		598493A395442E9DD11646B3 /* ExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2698FED16B198852915FEB8 /* ExportModels.swift */; };
+		ED068C1FC621D058D7AD846F /* ArchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */; };
+		1CC645B3589A118EC0616E1A /* ChapterModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 979B686BEF6B0382CFF6D940 /* ChapterModels.swift */; };
+		D1C2A856FF833C23CA15AFCE /* AgentSettingsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */; };
+		1E7515AF32E297F28E41702F /* CheckerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507406830CC21D517DF33D68 /* CheckerModels.swift */; };
+		6B97766FCC68311D778E17B9 /* ChapterJobModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30B85E7C3683F434923D2AC9 /* ChapterJobModels.swift */; };
+		FD55C7897F7134A0E6F1AB98 /* ChapterEditorState.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAF53EFC28B7D2DF9B350AE /* ChapterEditorState.swift */; };
+		B6916FB5DD65034B96219E17 /* ChapterPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D56268813CA592A23CD84CE2 /* ChapterPersistence.swift */; };
 		A00000000000000000000103 /* LinoAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000123 /* LinoAPI.swift */; };
 		A00000000000000000000104 /* NoticeBus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000124 /* NoticeBus.swift */; };
 		A00000000000000000000105 /* ChapterDraftCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000125 /* ChapterDraftCache.swift */; };
-		A00000000000000000000106 /* LinoStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000126 /* LinoStores.swift */; };
-		A00000000000000000000107 /* LinoComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000127 /* LinoComponents.swift */; };
-		A00000000000000000000108 /* ShelfViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000128 /* ShelfViews.swift */; };
-		A00000000000000000000109 /* WorkspaceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000129 /* WorkspaceViews.swift */; };
-		A00000000000000000000110 /* ChapterEditorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000130 /* ChapterEditorViews.swift */; };
-		A00000000000000000000111 /* CharactersViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000131 /* CharactersViews.swift */; };
-		A00000000000000000000112 /* SettingsViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000132 /* SettingsViews.swift */; };
-		A00000000000000000000113 /* ReadingViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000133 /* ReadingViews.swift */; };
+		A957FB4E30B01C5A702F7E9B /* AppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1790E45C29008553A14E25E /* AppSession.swift */; };
+		61143B2E4A9B92CDBDF60926 /* LibraryStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14082E1692111256CADCFFF5 /* LibraryStores.swift */; };
+		C00E0436A6B2B5C72D803CF3 /* CharactersStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38B1BD1B9E1C79979AF101E8 /* CharactersStore.swift */; };
+		9D94740552C6DDEF1A508D74 /* ChapterEditorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A621D11BA79544424449143C /* ChapterEditorStore.swift */; };
+		968E64A99FA981CB7E4DB132 /* InspirationCreatorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0050186ED926A7ECA2DBC7F7 /* InspirationCreatorStore.swift */; };
+		301A3CCA54D920BE3D53EC77 /* AgentSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E95CD1FD30049F16A2EC3F5 /* AgentSettingsStore.swift */; };
 		A00000000000000000000114 /* LinoErrorPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000134 /* LinoErrorPresenter.swift */; };
 		A00000000000000000000115 /* InspirationCreator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000135 /* InspirationCreator.swift */; };
 		A00000000000000000000136 /* ClientSyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000146 /* ClientSyncStore.swift */; };
-		B00000000000000000000201 /* LinoStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000126 /* LinoStores.swift */; };
+		7897478DBC65AF599B46E2ED /* AppSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1790E45C29008553A14E25E /* AppSession.swift */; };
+		DFEC4BEFE617B1CDCF70DE70 /* LibraryStores.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14082E1692111256CADCFFF5 /* LibraryStores.swift */; };
+		DE9119B5A83E6B6A2ABA1EFC /* CharactersStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38B1BD1B9E1C79979AF101E8 /* CharactersStore.swift */; };
+		3B763B5FBDC5635089F6F158 /* ChapterEditorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A621D11BA79544424449143C /* ChapterEditorStore.swift */; };
+		1B6F7073347E022404419D45 /* InspirationCreatorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0050186ED926A7ECA2DBC7F7 /* InspirationCreatorStore.swift */; };
+		3344AD714DB51FAB2374D358 /* AgentSettingsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E95CD1FD30049F16A2EC3F5 /* AgentSettingsStore.swift */; };
 		B00000000000000000000202 /* LinoAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000123 /* LinoAPI.swift */; };
-		B00000000000000000000203 /* LinoModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000122 /* LinoModels.swift */; };
+		F0C95DFA1F633322DA76B7C8 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */; };
+		DD469700104425A25B4DD179 /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F2714B11861F74B61EC79F /* LibraryModels.swift */; };
+		E2385EB76B3C3FD0DDB6C207 /* ExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2698FED16B198852915FEB8 /* ExportModels.swift */; };
+		D937C0EBD5234610D9EEF29A /* ArchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */; };
+		B95FA89810D64846E99C0822 /* ChapterModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 979B686BEF6B0382CFF6D940 /* ChapterModels.swift */; };
+		6813D2A231F2E4118B773310 /* AgentSettingsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */; };
+		D93A2639B07F96FA4D26F5A6 /* CheckerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507406830CC21D517DF33D68 /* CheckerModels.swift */; };
+		936101B3E2D54225609E5EA1 /* ChapterJobModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30B85E7C3683F434923D2AC9 /* ChapterJobModels.swift */; };
+		D5AED3D5D8DE649A702F57AC /* ChapterEditorState.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAF53EFC28B7D2DF9B350AE /* ChapterEditorState.swift */; };
+		0AC40977302287EC81EB9985 /* ChapterPersistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = D56268813CA592A23CD84CE2 /* ChapterPersistence.swift */; };
 		B00000000000000000000204 /* ChapterDraftCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000125 /* ChapterDraftCache.swift */; };
 		B00000000000000000000205 /* NoticeBus.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000124 /* NoticeBus.swift */; };
-		B00000000000000000000206 /* LinoTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000121 /* LinoTheme.swift */; };
-		B00000000000000000000207 /* LinoComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000127 /* LinoComponents.swift */; };
 		B00000000000000000000211 /* LinoIMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000311 /* LinoIMacApp.swift */; };
-		B00000000000000000000212 /* MacShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000312 /* MacShell.swift */; };
-		B00000000000000000000213 /* LinoMacTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000315 /* LinoMacTheme.swift */; };
-		B00000000000000000000214 /* LinoMacControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000316 /* LinoMacControls.swift */; };
-		B00000000000000000000215 /* MacBookshelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000317 /* MacBookshelfView.swift */; };
-		B00000000000000000000216 /* MacNewBookSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000318 /* MacNewBookSheet.swift */; };
-		B00000000000000000000217 /* MacConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000319 /* MacConnectionView.swift */; };
-		B00000000000000000000218 /* MacWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000322 /* MacWorkspaceView.swift */; };
-		B00000000000000000000219 /* MacChapterSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000323 /* MacChapterSidebar.swift */; };
-		B00000000000000000000220 /* MacChapterEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000324 /* MacChapterEditor.swift */; };
 		B00000000000000000000221 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000321 /* Assets.xcassets */; };
-		B00000000000000000000222 /* MacRightPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000325 /* MacRightPanel.swift */; };
-		B00000000000000000000223 /* MacCharacterTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000326 /* MacCharacterTab.swift */; };
-		B00000000000000000000224 /* MacBookSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000327 /* MacBookSettingsTab.swift */; };
-		B00000000000000000000225 /* MacAgentTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000328 /* MacAgentTab.swift */; };
 		B00000000000000000000226 /* MacExportSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000329 /* MacExportSaver.swift */; };
-		B00000000000000000000227 /* MacReaderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000331 /* MacReaderView.swift */; };
 		B00000000000000000000228 /* MacCommandBus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000332 /* MacCommandBus.swift */; };
-		B00000000000000000000229 /* MacSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000333 /* MacSettingsSheet.swift */; };
 		B00000000000000000000230 /* LinoErrorPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000134 /* LinoErrorPresenter.swift */; };
 		B00000000000000000000231 /* InspirationCreator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000135 /* InspirationCreator.swift */; };
-		B00000000000000000000232 /* MacInspirationTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000334 /* MacInspirationTab.swift */; };
 		B00000000000000000000233 /* ClientSyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000146 /* ClientSyncStore.swift */; };
 		C00000000000000000000001 /* V2DeskTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000301 /* V2DeskTokens.swift */; };
 		C00000000000000000000002 /* V2DeskPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000302 /* V2DeskPresentation.swift */; };
@@ -88,45 +90,35 @@
 		A00000000000000000000011 /* LinoIApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoIApp.swift; sourceTree = "<group>"; };
 		A00000000000000000000012 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A00000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		A00000000000000000000121 /* LinoTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoTheme.swift; sourceTree = "<group>"; };
-		A00000000000000000000122 /* LinoModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoModels.swift; sourceTree = "<group>"; };
+		DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreModels.swift; sourceTree = "<group>"; };
+		51F2714B11861F74B61EC79F /* LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModels.swift; sourceTree = "<group>"; };
+		B2698FED16B198852915FEB8 /* ExportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportModels.swift; sourceTree = "<group>"; };
+		BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveModels.swift; sourceTree = "<group>"; };
+		979B686BEF6B0382CFF6D940 /* ChapterModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterModels.swift; sourceTree = "<group>"; };
+		F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSettingsModels.swift; sourceTree = "<group>"; };
+		507406830CC21D517DF33D68 /* CheckerModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckerModels.swift; sourceTree = "<group>"; };
+		30B85E7C3683F434923D2AC9 /* ChapterJobModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterJobModels.swift; sourceTree = "<group>"; };
+		DAAF53EFC28B7D2DF9B350AE /* ChapterEditorState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterEditorState.swift; sourceTree = "<group>"; };
+		D56268813CA592A23CD84CE2 /* ChapterPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterPersistence.swift; sourceTree = "<group>"; };
 		A00000000000000000000123 /* LinoAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoAPI.swift; sourceTree = "<group>"; };
 		A00000000000000000000124 /* NoticeBus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoticeBus.swift; sourceTree = "<group>"; };
 		A00000000000000000000125 /* ChapterDraftCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterDraftCache.swift; sourceTree = "<group>"; };
-		A00000000000000000000126 /* LinoStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoStores.swift; sourceTree = "<group>"; };
-		A00000000000000000000127 /* LinoComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoComponents.swift; sourceTree = "<group>"; };
-		A00000000000000000000128 /* ShelfViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShelfViews.swift; sourceTree = "<group>"; };
-		A00000000000000000000129 /* WorkspaceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceViews.swift; sourceTree = "<group>"; };
-		A00000000000000000000130 /* ChapterEditorViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterEditorViews.swift; sourceTree = "<group>"; };
-		A00000000000000000000131 /* CharactersViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CharactersViews.swift; sourceTree = "<group>"; };
-		A00000000000000000000132 /* SettingsViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsViews.swift; sourceTree = "<group>"; };
-		A00000000000000000000133 /* ReadingViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReadingViews.swift; sourceTree = "<group>"; };
+		C1790E45C29008553A14E25E /* AppSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSession.swift; sourceTree = "<group>"; };
+		14082E1692111256CADCFFF5 /* LibraryStores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryStores.swift; sourceTree = "<group>"; };
+		38B1BD1B9E1C79979AF101E8 /* CharactersStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CharactersStore.swift; sourceTree = "<group>"; };
+		A621D11BA79544424449143C /* ChapterEditorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterEditorStore.swift; sourceTree = "<group>"; };
+		0050186ED926A7ECA2DBC7F7 /* InspirationCreatorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspirationCreatorStore.swift; sourceTree = "<group>"; };
+		8E95CD1FD30049F16A2EC3F5 /* AgentSettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSettingsStore.swift; sourceTree = "<group>"; };
 		A00000000000000000000134 /* LinoErrorPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoErrorPresenter.swift; sourceTree = "<group>"; };
 		A00000000000000000000135 /* InspirationCreator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspirationCreator.swift; sourceTree = "<group>"; };
 		A00000000000000000000146 /* ClientSyncStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSyncStore.swift; sourceTree = "<group>"; };
 		B00000000000000000000310 /* LinoIMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; name = LinoIMac.app; path = ICTW.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000311 /* LinoIMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoIMacApp.swift; sourceTree = "<group>"; };
-		B00000000000000000000312 /* MacShell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacShell.swift; sourceTree = "<group>"; };
 		B00000000000000000000313 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B00000000000000000000314 /* LinoIMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LinoIMac.entitlements; sourceTree = "<group>"; };
-		B00000000000000000000315 /* LinoMacTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoMacTheme.swift; sourceTree = "<group>"; };
-		B00000000000000000000316 /* LinoMacControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinoMacControls.swift; sourceTree = "<group>"; };
-		B00000000000000000000317 /* MacBookshelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacBookshelfView.swift; sourceTree = "<group>"; };
-		B00000000000000000000318 /* MacNewBookSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacNewBookSheet.swift; sourceTree = "<group>"; };
-		B00000000000000000000319 /* MacConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConnectionView.swift; sourceTree = "<group>"; };
 		B00000000000000000000321 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		B00000000000000000000322 /* MacWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkspaceView.swift; sourceTree = "<group>"; };
-		B00000000000000000000323 /* MacChapterSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChapterSidebar.swift; sourceTree = "<group>"; };
-		B00000000000000000000324 /* MacChapterEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacChapterEditor.swift; sourceTree = "<group>"; };
-		B00000000000000000000325 /* MacRightPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRightPanel.swift; sourceTree = "<group>"; };
-		B00000000000000000000326 /* MacCharacterTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCharacterTab.swift; sourceTree = "<group>"; };
-		B00000000000000000000327 /* MacBookSettingsTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacBookSettingsTab.swift; sourceTree = "<group>"; };
-		B00000000000000000000328 /* MacAgentTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAgentTab.swift; sourceTree = "<group>"; };
 		B00000000000000000000329 /* MacExportSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacExportSaver.swift; sourceTree = "<group>"; };
-		B00000000000000000000331 /* MacReaderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacReaderView.swift; sourceTree = "<group>"; };
 		B00000000000000000000332 /* MacCommandBus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCommandBus.swift; sourceTree = "<group>"; };
-		B00000000000000000000333 /* MacSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsSheet.swift; sourceTree = "<group>"; };
-		B00000000000000000000334 /* MacInspirationTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacInspirationTab.swift; sourceTree = "<group>"; };
 		C00000000000000000000301 /* V2DeskTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2DeskTokens.swift; sourceTree = "<group>"; };
 		C00000000000000000000302 /* V2DeskPresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2DeskPresentation.swift; sourceTree = "<group>"; };
 		C00000000000000000000303 /* V2DeskStatusViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2DeskStatusViews.swift; sourceTree = "<group>"; };
@@ -182,20 +174,12 @@
 				C00000000000000000000401 /* V2Shared */,
 				C00000000000000000000402 /* V2IOS */,
 				A00000000000000000000011 /* LinoIApp.swift */,
-				A00000000000000000000121 /* LinoTheme.swift */,
-				A00000000000000000000122 /* LinoModels.swift */,
+				C6F7535E285367FC792F990D /* Models */,
 				A00000000000000000000123 /* LinoAPI.swift */,
 				A00000000000000000000124 /* NoticeBus.swift */,
 				A00000000000000000000125 /* ChapterDraftCache.swift */,
-				A00000000000000000000126 /* LinoStores.swift */,
+				02603C0339EE2B9A922F2E97 /* Stores */,
 				A00000000000000000000146 /* ClientSyncStore.swift */,
-				A00000000000000000000127 /* LinoComponents.swift */,
-				A00000000000000000000128 /* ShelfViews.swift */,
-				A00000000000000000000129 /* WorkspaceViews.swift */,
-				A00000000000000000000130 /* ChapterEditorViews.swift */,
-				A00000000000000000000131 /* CharactersViews.swift */,
-				A00000000000000000000132 /* SettingsViews.swift */,
-				A00000000000000000000133 /* ReadingViews.swift */,
 				A00000000000000000000134 /* LinoErrorPresenter.swift */,
 				A00000000000000000000135 /* InspirationCreator.swift */,
 				A00000000000000000000012 /* Assets.xcassets */,
@@ -218,24 +202,8 @@
 			children = (
 				C00000000000000000000403 /* V2 */,
 				B00000000000000000000311 /* LinoIMacApp.swift */,
-				B00000000000000000000312 /* MacShell.swift */,
-				B00000000000000000000315 /* LinoMacTheme.swift */,
-				B00000000000000000000316 /* LinoMacControls.swift */,
-				B00000000000000000000317 /* MacBookshelfView.swift */,
-				B00000000000000000000318 /* MacNewBookSheet.swift */,
-				B00000000000000000000319 /* MacConnectionView.swift */,
-				B00000000000000000000322 /* MacWorkspaceView.swift */,
-				B00000000000000000000323 /* MacChapterSidebar.swift */,
-				B00000000000000000000324 /* MacChapterEditor.swift */,
-				B00000000000000000000325 /* MacRightPanel.swift */,
-				B00000000000000000000334 /* MacInspirationTab.swift */,
-				B00000000000000000000326 /* MacCharacterTab.swift */,
-				B00000000000000000000327 /* MacBookSettingsTab.swift */,
-				B00000000000000000000328 /* MacAgentTab.swift */,
 				B00000000000000000000329 /* MacExportSaver.swift */,
-				B00000000000000000000331 /* MacReaderView.swift */,
 				B00000000000000000000332 /* MacCommandBus.swift */,
-				B00000000000000000000333 /* MacSettingsSheet.swift */,
 				B00000000000000000000321 /* Assets.xcassets */,
 				B00000000000000000000313 /* Info.plist */,
 				B00000000000000000000314 /* LinoIMac.entitlements */,
@@ -282,6 +250,36 @@
 				B70F00000000000000000002 /* V2MacFormDrafts.swift */,
 			);
 			path = V2;
+			sourceTree = "<group>";
+		};
+		C6F7535E285367FC792F990D /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */,
+				51F2714B11861F74B61EC79F /* LibraryModels.swift */,
+				B2698FED16B198852915FEB8 /* ExportModels.swift */,
+				BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */,
+				979B686BEF6B0382CFF6D940 /* ChapterModels.swift */,
+				F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */,
+				507406830CC21D517DF33D68 /* CheckerModels.swift */,
+				30B85E7C3683F434923D2AC9 /* ChapterJobModels.swift */,
+				DAAF53EFC28B7D2DF9B350AE /* ChapterEditorState.swift */,
+				D56268813CA592A23CD84CE2 /* ChapterPersistence.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		02603C0339EE2B9A922F2E97 /* Stores */ = {
+			isa = PBXGroup;
+			children = (
+				C1790E45C29008553A14E25E /* AppSession.swift */,
+				14082E1692111256CADCFFF5 /* LibraryStores.swift */,
+				38B1BD1B9E1C79979AF101E8 /* CharactersStore.swift */,
+				A621D11BA79544424449143C /* ChapterEditorStore.swift */,
+				0050186ED926A7ECA2DBC7F7 /* InspirationCreatorStore.swift */,
+				8E95CD1FD30049F16A2EC3F5 /* AgentSettingsStore.swift */,
+			);
+			path = Stores;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -398,20 +396,26 @@
 				C00000000000000000000107 /* V2IOSRootView.swift in Sources */,
 				C00000000000000000000108 /* V2IOSSettingsAndExport.swift in Sources */,
 				A00000000000000000000001 /* LinoIApp.swift in Sources */,
-				A00000000000000000000101 /* LinoTheme.swift in Sources */,
-				A00000000000000000000102 /* LinoModels.swift in Sources */,
+				65C46591C74D498F983A3714 /* CoreModels.swift in Sources */,
+				2871FC1298B95B6B633B4A2F /* LibraryModels.swift in Sources */,
+				598493A395442E9DD11646B3 /* ExportModels.swift in Sources */,
+				ED068C1FC621D058D7AD846F /* ArchiveModels.swift in Sources */,
+				1CC645B3589A118EC0616E1A /* ChapterModels.swift in Sources */,
+				D1C2A856FF833C23CA15AFCE /* AgentSettingsModels.swift in Sources */,
+				1E7515AF32E297F28E41702F /* CheckerModels.swift in Sources */,
+				6B97766FCC68311D778E17B9 /* ChapterJobModels.swift in Sources */,
+				FD55C7897F7134A0E6F1AB98 /* ChapterEditorState.swift in Sources */,
+				B6916FB5DD65034B96219E17 /* ChapterPersistence.swift in Sources */,
 				A00000000000000000000103 /* LinoAPI.swift in Sources */,
 				A00000000000000000000104 /* NoticeBus.swift in Sources */,
 				A00000000000000000000105 /* ChapterDraftCache.swift in Sources */,
-				A00000000000000000000106 /* LinoStores.swift in Sources */,
+				A957FB4E30B01C5A702F7E9B /* AppSession.swift in Sources */,
+				61143B2E4A9B92CDBDF60926 /* LibraryStores.swift in Sources */,
+				C00E0436A6B2B5C72D803CF3 /* CharactersStore.swift in Sources */,
+				9D94740552C6DDEF1A508D74 /* ChapterEditorStore.swift in Sources */,
+				968E64A99FA981CB7E4DB132 /* InspirationCreatorStore.swift in Sources */,
+				301A3CCA54D920BE3D53EC77 /* AgentSettingsStore.swift in Sources */,
 				A00000000000000000000136 /* ClientSyncStore.swift in Sources */,
-				A00000000000000000000107 /* LinoComponents.swift in Sources */,
-				A00000000000000000000108 /* ShelfViews.swift in Sources */,
-				A00000000000000000000109 /* WorkspaceViews.swift in Sources */,
-				A00000000000000000000110 /* ChapterEditorViews.swift in Sources */,
-				A00000000000000000000111 /* CharactersViews.swift in Sources */,
-				A00000000000000000000112 /* SettingsViews.swift in Sources */,
-				A00000000000000000000113 /* ReadingViews.swift in Sources */,
 				A00000000000000000000114 /* LinoErrorPresenter.swift in Sources */,
 				A00000000000000000000115 /* InspirationCreator.swift in Sources */,
 			);
@@ -433,35 +437,31 @@
 				C00000000000000000000204 /* V2MacDeskSheets.swift in Sources */,
 				5C5C370215354AADBFC0E04A /* V2MacPersonaDraft.swift in Sources */,
 				B70F00000000000000000001 /* V2MacFormDrafts.swift in Sources */,
-				B00000000000000000000206 /* LinoTheme.swift in Sources */,
-				B00000000000000000000203 /* LinoModels.swift in Sources */,
+				F0C95DFA1F633322DA76B7C8 /* CoreModels.swift in Sources */,
+				DD469700104425A25B4DD179 /* LibraryModels.swift in Sources */,
+				E2385EB76B3C3FD0DDB6C207 /* ExportModels.swift in Sources */,
+				D937C0EBD5234610D9EEF29A /* ArchiveModels.swift in Sources */,
+				B95FA89810D64846E99C0822 /* ChapterModels.swift in Sources */,
+				6813D2A231F2E4118B773310 /* AgentSettingsModels.swift in Sources */,
+				D93A2639B07F96FA4D26F5A6 /* CheckerModels.swift in Sources */,
+				936101B3E2D54225609E5EA1 /* ChapterJobModels.swift in Sources */,
+				D5AED3D5D8DE649A702F57AC /* ChapterEditorState.swift in Sources */,
+				0AC40977302287EC81EB9985 /* ChapterPersistence.swift in Sources */,
 				B00000000000000000000202 /* LinoAPI.swift in Sources */,
 				B00000000000000000000205 /* NoticeBus.swift in Sources */,
 				B00000000000000000000204 /* ChapterDraftCache.swift in Sources */,
-				B00000000000000000000201 /* LinoStores.swift in Sources */,
+				7897478DBC65AF599B46E2ED /* AppSession.swift in Sources */,
+				DFEC4BEFE617B1CDCF70DE70 /* LibraryStores.swift in Sources */,
+				DE9119B5A83E6B6A2ABA1EFC /* CharactersStore.swift in Sources */,
+				3B763B5FBDC5635089F6F158 /* ChapterEditorStore.swift in Sources */,
+				1B6F7073347E022404419D45 /* InspirationCreatorStore.swift in Sources */,
+				3344AD714DB51FAB2374D358 /* AgentSettingsStore.swift in Sources */,
 				B00000000000000000000233 /* ClientSyncStore.swift in Sources */,
-				B00000000000000000000207 /* LinoComponents.swift in Sources */,
 				B00000000000000000000211 /* LinoIMacApp.swift in Sources */,
-				B00000000000000000000212 /* MacShell.swift in Sources */,
-				B00000000000000000000213 /* LinoMacTheme.swift in Sources */,
-				B00000000000000000000214 /* LinoMacControls.swift in Sources */,
-				B00000000000000000000215 /* MacBookshelfView.swift in Sources */,
-				B00000000000000000000216 /* MacNewBookSheet.swift in Sources */,
-				B00000000000000000000217 /* MacConnectionView.swift in Sources */,
-				B00000000000000000000218 /* MacWorkspaceView.swift in Sources */,
-				B00000000000000000000219 /* MacChapterSidebar.swift in Sources */,
-				B00000000000000000000220 /* MacChapterEditor.swift in Sources */,
-				B00000000000000000000222 /* MacRightPanel.swift in Sources */,
-				B00000000000000000000223 /* MacCharacterTab.swift in Sources */,
-				B00000000000000000000224 /* MacBookSettingsTab.swift in Sources */,
-				B00000000000000000000225 /* MacAgentTab.swift in Sources */,
 				B00000000000000000000226 /* MacExportSaver.swift in Sources */,
-				B00000000000000000000227 /* MacReaderView.swift in Sources */,
 				B00000000000000000000228 /* MacCommandBus.swift in Sources */,
-				B00000000000000000000229 /* MacSettingsSheet.swift in Sources */,
 				B00000000000000000000230 /* LinoErrorPresenter.swift in Sources */,
 				B00000000000000000000231 /* InspirationCreator.swift in Sources */,
-				B00000000000000000000232 /* MacInspirationTab.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -586,7 +586,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -612,7 +612,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LinoI/Info.plist;
@@ -638,7 +638,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LinoIMac/LinoIMac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -664,7 +664,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LinoIMac/LinoIMac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 78;
+				CURRENT_PROJECT_VERSION = 79;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;

@@ -49,7 +49,7 @@ struct Book { var id = "book" }
     }
 }
 @MainActor final class Editor { func persistLocalDraftIfNeeded() -> Bool { true } }
-@MainActor enum V2IOSBookNavigation {
+@MainActor enum BookNavigation {
     static func prepare(editor: Editor, workspace: Int, characters: Int, inspiration: Int) -> Bool { true }
 }
 @MainActor final class NewBookForm {

@@ -910,7 +910,7 @@ def test_write_launch_failure_restores_baseline_and_releases_owner(
 
 
 def test_write_start_cleanup_failure_still_releases_exact_owner(client, auth_headers, monkeypatch):
-    import app.routers.chapters as chapters_router
+    import app.routers.chapter_writing as chapters_router
 
     book = client.post("/api/v1/books", headers=auth_headers, json={"title": "书"}).json()
     chapter = client.post(

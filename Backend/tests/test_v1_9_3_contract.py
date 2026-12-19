@@ -70,7 +70,7 @@ def test_book_persona_override_inherits_and_resolves_all_roles(client, auth_head
 
 
 def test_persona_resolution_is_book_scoped_and_frozen_at_agent_start(client, auth_headers):
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
     first = client.post("/api/v1/books", headers=auth_headers, json={"title": "甲书"}).json()
     second = client.post("/api/v1/books", headers=auth_headers, json={"title": "乙书"}).json()
@@ -81,7 +81,7 @@ def test_persona_resolution_is_book_scoped_and_frozen_at_agent_start(client, aut
             json={"editable_persona": f"甲书-{role}"},
         )
         assert response.status_code == 200
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         frozen_writer_persona = get_persona(db, "writer", book_id=first["id"])
         assert frozen_writer_persona == "甲书-writer"
         assert [get_persona(db, role, book_id=first["id"]) for role in AGENT_ROLES] == [
@@ -101,7 +101,7 @@ def test_persona_resolution_is_book_scoped_and_frozen_at_agent_start(client, aut
 
 
 def test_maintenance_rebuild_uses_the_book_extractor_persona(client, auth_headers, monkeypatch):
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
     import scripts.rebuild_book_character_memory as rebuild_script
 
     book_data = client.post("/api/v1/books", headers=auth_headers, json={"title": "维护书"}).json()
@@ -111,7 +111,7 @@ def test_maintenance_rebuild_uses_the_book_extractor_persona(client, auth_header
         json={"editable_persona": "维护书专属 Extractor"},
     ).status_code == 200
     monkeypatch.setattr(rebuild_script, "build_llm_client", lambda _db, _role: object())
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         book = db.get(Book, book_data["id"])
         assert book is not None
         extractor = rebuild_script.build_book_extractor(db, book)

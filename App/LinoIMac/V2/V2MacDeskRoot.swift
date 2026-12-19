@@ -1,23 +1,6 @@
 import SwiftUI
 import AppKit
 
-@MainActor
-enum V2MacBookNavigation {
-    static func prepare(
-        editor: ChapterEditorStore, workspace: WorkspaceStore,
-        characters: CharactersStore, inspiration: InspirationCreatorStore
-    ) -> Bool {
-        guard editor.resetBookContext() else { return false }
-        workspace.resetBookContext()
-        characters.resetBookContext()
-        inspiration.clearIfChapterChanged(to: nil)
-        return true
-    }
-}
-
-/// Integration root for the clean-room macOS author experience.  The app
-/// entry can replace `MacShell()` with this type without changing any Store
-/// construction or backend contract.
 struct V2MacDeskRoot: View {
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var notices: NoticeBus
@@ -482,7 +465,7 @@ private struct V2MacBookshelf: View {
                     } else {
                         ForEach(bookshelf.books) { book in
                             V2MacBookRow(book: book, open: {
-                                guard V2MacBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
                                 Task { await bookshelf.open(book) }
                             }, remove: { deleteTarget = book })
                             V2MacDeskHairline()
@@ -913,7 +896,7 @@ struct V2MacWorkspaceDesk: View {
     /// not block the dialog — `V2DeskReopenConfirmation.message` falls back to
     /// a conservative sentence when `pendingImpact` stays `nil`. Re-checks the
     /// chapter id after the await (same defensive shape as `rerunChecker()` in
-    /// `LinoStores.swift`) so a rail selection made during the fetch cannot
+    /// `ChapterEditorStore.swift`) so a rail selection made during the fetch cannot
     /// surface a confirmation naming the wrong chapter's impact.
     private func startReopenFlow() {
         guard sync.networkActionsAvailable, !preparingChapterAction, let chapterID = editor.currentChapter?.id else { return }
@@ -1031,7 +1014,7 @@ struct V2MacWorkspaceDesk: View {
                 .foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
                 .frame(width: 68, alignment: .leading)
             V2MacDeskIconButton(symbol: "books.vertical", label: "返回书架") {
-                guard V2MacBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
                 session.closeBook()
             }
             Text(session.currentBook?.title.isEmpty == false ? (session.currentBook?.title ?? "") : "未命名书籍")

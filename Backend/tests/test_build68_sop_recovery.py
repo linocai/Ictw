@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 import app.db as db_module
-import app.routers.chapters as routes
+import app.routers.chapter_archives as routes
 import app.services.archive_v2 as archive
 from app.llm.factory import get_checker_client, get_extractor_client, get_writer_client
 from app.llm.openai_compatible import OpenAICompatibleClient

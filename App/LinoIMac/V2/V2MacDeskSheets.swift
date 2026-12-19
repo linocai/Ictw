@@ -112,7 +112,7 @@ private struct V2MacNewBookSheet: View {
         creating = false
         // A failed create leaves the sheet open with the typed title intact.
         guard let created, session.currentBook?.id == created.id else { return }
-        guard V2MacBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+        guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
         dismiss()
     }
 }
@@ -1285,7 +1285,7 @@ private struct V2MacSearchSheet: View {
             let book: Book = try await session.api.request("/books/\(result.bookId)")
             guard !Task.isCancelled, openingToken == token, session.bookContextID == previousContext else { return }
             if session.currentBook?.id != book.id {
-                guard V2MacBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
             }
             session.currentBook = book
             let contextID = session.bookContextID

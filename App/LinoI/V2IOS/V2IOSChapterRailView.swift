@@ -84,7 +84,7 @@ struct V2IOSChapterRailView: View {
     private var header: some View {
         HStack(spacing: 7) {
             V2IOSBackButton(action: {
-                guard V2IOSBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
                 session.closeBook()
             }, label: "返回书架")
             VStack(alignment: .leading, spacing: 2) {

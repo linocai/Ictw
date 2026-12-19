@@ -1038,7 +1038,7 @@ struct V2IOSSearchSheet: View {
             let book: Book = try await session.api.request("/books/\(result.bookId)")
             guard !Task.isCancelled, openingToken == token, session.bookContextID == previousContext else { return }
             if session.currentBook?.id != book.id {
-                guard V2IOSBookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
             }
             session.currentBook = book
             let contextID = session.bookContextID

@@ -1,6 +1,6 @@
 # ICTW / LinoI
 
-ICTW / LinoI 是一个个人小说写作工作台，由 SwiftUI iOS、macOS App 和 FastAPI 后端组成。当前双端、Backend 与生产均为 `v2.4.0(77)`，Alembic head 为 `20261002_0016`；发布状态以 `PROJECT_PLAN.md` 为准。写作流程为：
+ICTW / LinoI 是一个个人小说写作工作台，由 SwiftUI iOS、macOS App 和 FastAPI 后端组成。已发布版本与安装状态见 [PROJECT_PLAN.md](PROJECT_PLAN.md)。写作流程为：
 
 ```text
 Memory Selector → Writer → Checker → 用户接受 → Extractor
@@ -9,12 +9,14 @@ Memory Selector → Writer → Checker → 用户接受 → Extractor
 ## 项目结构
 
 - `App/LinoI/`：iOS App 与双端共享源码，target `LinoI`，Bundle ID `com.lino.linoi`。
+- `App/LinoI/Models/` 按业务组织模型和展示规则，`Stores/` 管理会话、书库、人物、编辑、灵感与设置。两端共用切书时的草稿保护逻辑。
 - `App/LinoIMac/`：macOS App，target `LinoIMac`，产品名 `ICTW`，Bundle ID `com.lino.linoi.mac`。
 - `Backend/`：FastAPI、SQLAlchemy、Alembic 和 SQLite 后端。
+- `Backend/app/routers/chapters.py` 注册章节接口。写作、检查和归档分别在 `chapter_writing.py`、`chapter_checks.py` 和 `chapter_archives.py`，共用并发控制与返回值处理。
 - `Backend/alembic/`：生产数据库迁移；生产启动不会自动修改表结构。
 - `AGENTS.md`：Codex 的项目级操作规范。
 - `PROJECT_PLAN.md`：项目唯一权威计划入口。
-- `archive/`：已完成版本的计划、设计、运维脚本和验收记录；不参与产品运行。
+- `archive/` 保存历史资料。旧界面源码保存在 `archive/legacy-ui/`，已移出两个 App 的编译目标。当前界面入口是 `V2IOSRootView` 和 `V2MacDeskRoot`。
 
 仓库目录已从 `LinoI` 改名为 `Ictw`。工程名、target、Bundle ID、Keychain/UserDefaults 键和本地草稿目录仍保留历史标识，不应批量改名。
 

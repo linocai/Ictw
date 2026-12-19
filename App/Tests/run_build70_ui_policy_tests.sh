@@ -120,18 +120,18 @@ output.with_name('recovery.swift').write_text(recovery_template)
 PY
 
 xcrun swiftc -swift-version 6 -module-cache-path "$validation_run/cache" \
-  "$source_dir/../LinoI/LinoModels.swift" \
+  "$source_dir/../LinoI/Models/"*.swift \
   "$source_dir/../LinoI/LinoAPI.swift" "$source_dir/../LinoI/LinoErrorPresenter.swift" \
   "$source_dir/../LinoIMac/V2/V2MacPersonaDraft.swift" \
   "$source_dir/../LinoIMac/V2/V2MacFormDrafts.swift" \
   "$source_dir/Build70UIPolicyTests.swift" -o "$validation_run/policies"
 "$validation_run/policies"
 xcrun swiftc -swift-version 6 -module-cache-path "$validation_run/cache" \
-  "$source_dir/../LinoI/LinoModels.swift" "$source_dir/../LinoI/LinoAPI.swift" \
+  "$source_dir/../LinoI/Models/"*.swift "$source_dir/../LinoI/LinoAPI.swift" \
   "$source_dir/../LinoI/LinoErrorPresenter.swift" "$validation_run/forms.swift" -o "$validation_run/forms"
 "$validation_run/forms"
 xcrun swiftc -swift-version 6 -module-cache-path "$validation_run/cache" \
-  "$source_dir/../LinoI/LinoModels.swift" "$source_dir/../LinoI/LinoAPI.swift" \
+  "$source_dir/../LinoI/Models/"*.swift "$source_dir/../LinoI/LinoAPI.swift" \
   "$source_dir/../LinoI/LinoErrorPresenter.swift" \
   "$source_dir/../LinoI/V2Shared/V2ExportDraftGuard.swift" \
   "$validation_run/exports.swift" -o "$validation_run/exports"

@@ -34,7 +34,7 @@ assert '// BUILD73:' not in text
 output.write_text(text)
 PY
 xcrun swiftc -parse-as-library -swift-version 6 -module-cache-path "$validation_run/cache" \
-  "$source_dir/../LinoI/LinoModels.swift" "$source_dir/../LinoI/LinoAPI.swift" \
+  "$source_dir/../LinoI/Models/"*.swift "$source_dir/../LinoI/LinoAPI.swift" \
   "$source_dir/../LinoI/LinoErrorPresenter.swift" "$source_dir/../LinoI/ChapterDraftCache.swift" \
   "$source_dir/../LinoI/V2Shared/V2DeskPresentation.swift" \
   "$validation_run/interactions.swift" -o "$validation_run/interactions"

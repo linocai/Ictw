@@ -1,21 +1,5 @@
 import SwiftUI
 
-@MainActor
-enum V2IOSBookNavigation {
-    static func prepare(
-        editor: ChapterEditorStore, workspace: WorkspaceStore,
-        characters: CharactersStore, inspiration: InspirationCreatorStore
-    ) -> Bool {
-        guard editor.resetBookContext() else { return false }
-        workspace.resetBookContext()
-        characters.resetBookContext()
-        inspiration.clearIfChapterChanged(to: nil)
-        return true
-    }
-}
-
-/// Integration root. The app entry may replace the legacy `RootView` with this
-/// type without changing any Store construction or environment wiring.
 struct V2IOSRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var session: AppSession

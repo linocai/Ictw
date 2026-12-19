@@ -183,13 +183,11 @@ def client() -> Iterator[TestClient]:
     os.environ["DATABASE_URL"] = url
 
     import app.db as db_module
-    import app.routers.chapters as chapters_router
 
     engine = make_engine(url)
     TestingSessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
     db_module.engine = engine
     db_module.SessionLocal = TestingSessionLocal
-    chapters_router.SessionLocal = TestingSessionLocal
     Base.metadata.create_all(bind=engine)
     # create_all is fast but leaves no alembic_version row, which the health
     # endpoint now checks. Stamp the head the ORM metadata corresponds to;

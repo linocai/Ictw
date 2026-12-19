@@ -100,7 +100,7 @@ require "iOS chapter transitions must clear chapter-scoped inspiration state" \
 require "iOS must expose manual checking independently of a failed generation's primary action" \
   -F 'actions.run(editor: editor) { _ = await editor.rerunChecker() }' "$app_dir/LinoI/V2IOS/V2IOSChapterFaces.swift"
 
-chapter_edit_guard_count=$(grep -cF 'guard ChapterEditingPolicy.canEdit(chapter) else { return }' "$app_dir/LinoI/LinoStores.swift")
+chapter_edit_guard_count=$(grep -cF 'guard ChapterEditingPolicy.canEdit(chapter) else { return }' "$app_dir/LinoI/Stores/ChapterEditorStore.swift")
 if (( chapter_edit_guard_count < 2 )); then
   print -u2 "Finalized chapter edits must be blocked for prose fields and character links"
   exit 1
@@ -110,18 +110,18 @@ fi
 # reads an explicitly encoded null as "clear this field", so a profile-only
 # patch needs its own payload type.
 require "Profile binding must send only llm_profile_id" \
-  -F 'AgentBindingProfilePayload(llmProfileId: profileId)' "$app_dir/LinoI/LinoStores.swift"
+  -F 'AgentBindingProfilePayload(llmProfileId: profileId)' "$app_dir/LinoI/Stores/AgentSettingsStore.swift"
 
 # Profile PATCH bodies can contain a newly entered API key, but the offline
 # pending/conflict cache is durable and author-visible. Keep the redacted
 # payload boundary mechanically pinned so a later refactor cannot serialize a
 # credential along with a conflict record.
 require "Profile conflicts must use the redacted payload" \
-  -F 'LLMProfileConflictPayload(profile: profile)' "$app_dir/LinoI/LinoStores.swift"
+  -F 'LLMProfileConflictPayload(profile: profile)' "$app_dir/LinoI/Stores/AgentSettingsStore.swift"
 forbid "Sync cache must never contain API-key fields" \
   -iE 'api[_-]?key' "$app_dir/LinoI/ClientSyncStore.swift"
 require "Book override creation must explicitly opt into If-Match zero" \
-  -F 'allowZeroRevision: revision == nil' "$app_dir/LinoI/LinoStores.swift"
+  -F 'allowZeroRevision: revision == nil' "$app_dir/LinoI/Stores/AgentSettingsStore.swift"
 
 # NoticeBus is the only channel that tells the author a save failed. A single
 # overlay on the app root is invisible inside pushed destinations and sheets.
@@ -219,16 +219,15 @@ for race_host in \
 done
 
 xcrun swiftc -swift-version 6 -parse-as-library \
-  "$app_dir/LinoI/LinoModels.swift" \
+  "$app_dir/LinoI/Models/"*.swift \
   "$app_dir/LinoI/LinoAPI.swift" \
   "$app_dir/LinoI/ChapterDraftCache.swift" \
   "$app_dir/LinoI/ClientSyncStore.swift" \
   "$app_dir/LinoI/InspirationCreator.swift" \
   "$app_dir/LinoI/V2Shared/V2DeskPresentation.swift" \
-  "$app_dir/LinoI/LinoTheme.swift" \
   "$app_dir/LinoI/LinoErrorPresenter.swift" \
   "$app_dir/LinoI/NoticeBus.swift" \
-  "$app_dir/LinoI/LinoStores.swift" \
+  "$app_dir/LinoI/Stores/"*.swift \
   "$test_dir/V202NoticeLifecycleTests.swift" \
   "$test_dir/ClientStateTests.swift" \
   -o "$test_binary"

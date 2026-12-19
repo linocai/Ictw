@@ -74,6 +74,36 @@ _NAME_RETRY_REASONS = frozenset({
 })
 
 
+def public_context_limitations(limitations: object) -> list[dict[str, Any]]:
+    """Translate frozen readiness rows for the public checker result wire."""
+    if not isinstance(limitations, list):
+        return []
+    result: list[dict[str, Any]] = []
+    for item in limitations:
+        if not isinstance(item, dict):
+            continue
+        chapter_id = item.get("chapter_id")
+        index = item.get("chapter_index", item.get("index"))
+        title = item.get("title")
+        reason = item.get("reason")
+        effective_status = item.get("kind", item.get("effective_status"))
+        if (
+            isinstance(chapter_id, str)
+            and isinstance(index, int)
+            and isinstance(title, str)
+            and isinstance(reason, str)
+            and isinstance(effective_status, str)
+        ):
+            result.append({
+                "chapter_id": chapter_id,
+                "index": index,
+                "title": title,
+                "reason": reason,
+                "effective_status": effective_status,
+            })
+    return result
+
+
 def checker_retry_hint(reason_code: str | None) -> str:
     if reason_code in _NAME_RETRY_REASONS:
         return "上次姓名辨别未通过校验。逐一覆盖程序给出的 group_id，每组恰好一次，并核对分类与人物编号。"

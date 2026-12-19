@@ -11,12 +11,13 @@ from fastapi.testclient import TestClient
 import app.db as db_module
 from app.llm.factory import get_checker_client, get_writer_client
 from app.models import Chapter, ChapterArchiveRevision, JobRun
-from app.routers.chapters import _public_error_context, _redacted_checker_result
+from app.routers.chapter_responses import _public_error_context, _redacted_checker_result
 from app.services.archive_v2 import ARCHIVE_CONTRACT_VERSION, archive_input_fingerprint
 from app.services.checker_validation import (
     CHECKER_REASON_MESSAGES,
     CheckerValidationError,
     checker_failure_message,
+    public_context_limitations,
     validate_checker_result,
 )
 from app.services.write_jobs import _apply_job_phase, write_registry
@@ -80,6 +81,15 @@ def test_checker_structure_bible_and_snapshot_errors_remain_distinct() -> None:
     with pytest.raises(CheckerValidationError) as raised:
         validate_checker_result({"verdict": "passed", "issues": [], "name_uses": []}, bad)
     assert raised.value.reason_code == "invalid_name_catalog"
+
+
+def test_context_limitations_keep_legacy_and_current_fields_without_leaking_extras() -> None:
+    common = {"chapter_id": "c1", "title": "第一章", "reason": "缺少归档"}
+    public = {**common, "index": 1, "effective_status": "missing"}
+    frozen = {**common, "chapter_index": 1, "kind": "missing", "draft": "private"}
+    assert public_context_limitations([None, {}, frozen, public]) == [public, public]
+    assert public_context_limitations([{**public, "index": "1"}]) == []
+    assert public_context_limitations(None) == []
 
 
 def test_checker_public_projection_whitelists_context_without_evidence() -> None:

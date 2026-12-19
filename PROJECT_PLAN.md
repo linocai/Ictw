@@ -4,7 +4,7 @@
 
 ## 当前目标
 
-**v2.4.0（Build77，已发布）**：改善跨章承接，让已发生进展、人物已知、上一章落点与未决事项可靠进入下一章；写作与检查共同尊重作者指定的过程、顺序和终点。保留五段写作链和简洁操作；[本轮施工与验收记录](archive/plans/v2.4.0-build75-chapter-continuity-plan.md)。
+**v2.4.0（Build78，已发布）**：改善跨章承接，让已发生进展、人物已知、上一章落点与未决事项可靠进入下一章；写作与检查共同尊重作者指定的过程、顺序和终点。保留五段写作链和简洁操作；[本轮施工与验收记录](archive/plans/v2.4.0-build75-chapter-continuity-plan.md)。
 
 ## 关键决定
 
@@ -26,9 +26,10 @@
 
 ## 当前状态
 
+- 2026-12-19 本地整理已完成，旧界面单独归档，双端共用切书保护，章节接口按职责拆分。已通过本地验证，Build79 发布中。[验证记录](archive/plans/2026-12-19-structure_execution.md)。
 - 当前生产及已安装Mac为 **v2.4.0（Build78）/ `4bf2231`**，不可变标签`v2.4.0-build78`，数据库0016；归档时承接分类与事实类型不符只剔除错放引用、不再整次拒收，承接类失败原因均有中文说明；[发布证据](archive/operations/2026-11-02-build78-deployment.json)。Mac成稿页与编辑页待用户打开确认，iOS Build78待Xcode覆盖安装。
 - 双端Bible可选格式提醒、Writer指令收口及Checker叙述顺序/收束边界对齐已发布；自由输入不受限制，Extractor与模型设置不变。两份已确认Writer人格同步升级；[输入提示验证](archive/operations/2026-10-09-build77-bible-hint-validation.json)、[写作逻辑验证](archive/operations/2026-10-09-build77-writer-validation.json)。
-- Backend647项通过／12项既有跳过，客户端状态门禁和双端OS27构建通过；双端签名Release及严格验签通过，Mac成稿、已有草稿编辑页和Bible帮助已实际检查。iOS同版工程供用户Xcode覆盖安装，无IPA；真机安装和页面尚未验收。
+- Build77 历史验收中，Backend647项通过／12项既有跳过，客户端状态门禁和双端OS27构建通过；双端签名Release及严格验签通过，Mac成稿、已有草稿编辑页和Bible帮助已实际检查。iOS同版工程供用户Xcode覆盖安装，无IPA；真机安装和页面尚未验收。
 - 更新前后备份均已实际恢复验证；除两份Writer人格外，正文、历史记忆和模型设置保持不变，内外健康、完整性、外键及单实例通过。未重跑历史任务或调用真实模型。
 - Build75独立review的两项问题已由Build76修复并复查闭环；[快修验证](archive/operations/2026-10-02-build76-validation.json)。Build77完成主会话累计核对及相关门禁，未另行独立review。
 - 限定只读调查发现：上一章有效资料确已传入；Selector有时序改写，Writer重复推进且Checker未识别。不能据此认定Extractor漏存、模型或字数门槛是主因。

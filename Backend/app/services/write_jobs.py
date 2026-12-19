@@ -50,6 +50,7 @@ from app.services.checker_validation import (
     CheckerValidationError,
     checker_failure_diagnostics,
     checker_failure_message,
+    public_context_limitations,
     validate_checker_result,
 )
 from app.services.production_context import (
@@ -425,36 +426,6 @@ def _safe_llm_message(exc: LLMError) -> str:
     }.get(exc.code, "模型服务调用失败")
 
 
-def _public_context_limitations(limitations: object) -> list[dict[str, Any]]:
-    """Translate frozen readiness rows for the public checker result wire."""
-    if not isinstance(limitations, list):
-        return []
-    result: list[dict[str, Any]] = []
-    for item in limitations:
-        if not isinstance(item, dict):
-            continue
-        chapter_id = item.get("chapter_id")
-        index = item.get("chapter_index", item.get("index"))
-        title = item.get("title")
-        reason = item.get("reason")
-        effective_status = item.get("kind", item.get("effective_status"))
-        if (
-            isinstance(chapter_id, str)
-            and isinstance(index, int)
-            and isinstance(title, str)
-            and isinstance(reason, str)
-            and isinstance(effective_status, str)
-        ):
-            result.append({
-                "chapter_id": chapter_id,
-                "index": index,
-                "title": title,
-                "reason": reason,
-                "effective_status": effective_status,
-            })
-    return result
-
-
 def _begin_final_checker_cas(db: Session) -> None:
     """Serialize SQLite's final proof reads with the promotion write.
 
@@ -699,7 +670,7 @@ def _run_checker_attempt(job: WriteJob, sf: sessionmaker[Session]) -> None:
         context.setdefault("failure_stage", "checking")
         context.setdefault("manuscript_state", "unchanged" if visible_draft else "generated_candidate_retained")
         result["error_context"] = context
-    result["context_limitations"] = _public_context_limitations(snapshot.get("context_limitations"))
+    result["context_limitations"] = public_context_limitations(snapshot.get("context_limitations"))
 
     def persist_result() -> bool | None:
         db = sf()
@@ -1149,7 +1120,7 @@ def _run_job(job: WriteJob, sf: sessionmaker[Session]) -> None:
             context.setdefault("failure_stage", "checking")
             context.setdefault("manuscript_state", "generated_candidate_retained")
             checker_result["error_context"] = context
-        checker_result["context_limitations"] = _public_context_limitations(
+        checker_result["context_limitations"] = public_context_limitations(
             checker_snapshot.get("context_limitations")
         )
         if checker_result.get("verdict") == "passed":

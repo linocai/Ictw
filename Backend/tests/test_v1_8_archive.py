@@ -254,9 +254,9 @@ def test_validator_canonicalizes_unique_model_fact_refs_and_delta_links(
     client, auth_headers
 ):
     _, _, chapter_data = _book_character_chapter(client, auth_headers)
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         chapter = db.get(Chapter, chapter_data["id"])
         spans = segment_source(chapter.draft_text)
         output = {
@@ -303,9 +303,9 @@ def test_validator_canonicalizes_unique_model_fact_refs_and_delta_links(
 
 def test_validator_accepts_sparse_state_from_any_fact_and_infers_scope(client, auth_headers):
     _, character, chapter_data = _book_character_chapter(client, auth_headers)
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         chapter = db.get(Chapter, chapter_data["id"])
         span = segment_source(chapter.draft_text)[0].id
         output = {
@@ -405,9 +405,9 @@ def test_historical_candidate_thresholds_keep_observation_separate():
 
 def test_validator_accepts_pronoun_span_without_requiring_name_in_quote(client, auth_headers):
     _, character, chapter_data = _book_character_chapter(client, auth_headers)
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         chapter = db.get(Chapter, chapter_data["id"])
         spans = segment_source(chapter.draft_text)
         output = {
@@ -449,9 +449,9 @@ def test_invalid_v2_archive_does_not_revoke_accepted_prose_or_feed_selector(
     assert "正文中不存在的证据位置" in current["archive"]["error_message"]
     assert bad.calls == 1
 
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         later = Chapter(book_id=current["book_id"], index=2, title="", user_prompt="", archive_status="stale")
         db.add(later)
         db.flush()
@@ -621,9 +621,9 @@ def test_complete_v2_archive_activates_once_projects_state_and_selector_uses_onl
 
     # Even if legacy compatibility columns/rows exist, a v2 chapter contributes
     # only its v2 summary and facts to Memory Selector.
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         stored = db.get(Chapter, chapter["id"])
         stored.long_summary = "legacy duplicate"
         stored.atomic_memories = [{"text": "legacy duplicate fact"}]
@@ -705,9 +705,9 @@ def test_editing_accepted_body_stales_v2_and_manual_retry_creates_new_revision(
     assert after["archive"]["revision_id"] != first_revision
     assert after["archive"]["revision"] == 2
 
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         revisions = db.query(ChapterArchiveRevision).filter_by(chapter_id=chapter["id"]).all()
         assert sum(item.is_active for item in revisions) == 1
         assert {item.status for item in revisions} == {"stale", "complete"}
@@ -794,9 +794,9 @@ def test_selective_reextract_requires_confirmed_report_hash_and_records_provenan
     accepted.raise_for_status()
     assert wait_for_terminal(client, chapter["id"], auth_headers)["phase"] == "done"
 
-    import app.routers.chapters as chapters_router
+    import app.db as db_module
 
-    with chapters_router.SessionLocal() as db:
+    with db_module.SessionLocal() as db:
         latest = (
             db.query(ChapterArchiveRevision)
             .filter_by(chapter_id=chapter["id"])
@@ -873,7 +873,7 @@ def test_repeated_state_archive_activation_or_visible_conflict(client, auth_head
 
 
 def test_legacy_archive_failure_is_localized_without_rewriting_history():
-    from app.routers.chapters import _job_status_from_run
+    from app.routers.chapter_responses import _job_status_from_run
     from app.models.entities import utc_now
     now = utc_now()
     run = JobRun(id='legacy-job', chapter_id='chapter', kind='extract', phase='failed',

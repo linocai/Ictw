@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 import app.db as db_module
 import app.routers.chapters as routes
+from app.routers import chapter_archives, chapter_writing
 import app.services.archive_v2 as archives
 import app.services.write_jobs as jobs
 from app.llm.factory import get_checker_client, get_extractor_client, get_writer_client
@@ -141,8 +142,8 @@ def test_legacy_write_racing_accept_rechecks_finalized_under_lock(
 ):
     _, _, chapter = _book_character_chapter(client, auth_headers)
     entered, release, writer_started = Event(), Event(), Event()
-    original_start = routes._start_archive_job
-    original_cas = routes._begin_short_write_cas
+    original_start = chapter_archives._start_archive_job
+    original_cas = chapter_writing._begin_short_write_cas
 
     def start(*args, **kwargs):
         entered.set()  # accept owns its final SQLite transaction
@@ -154,8 +155,8 @@ def test_legacy_write_racing_accept_rechecks_finalized_under_lock(
             writer_started.set()
         return original_cas(db)
 
-    monkeypatch.setattr(routes, "_start_archive_job", start)
-    monkeypatch.setattr(routes, "_begin_short_write_cas", cas)
+    monkeypatch.setattr(chapter_archives, "_start_archive_job", start)
+    monkeypatch.setattr(chapter_writing, "_begin_short_write_cas", cas)
     with ThreadPoolExecutor(max_workers=2) as pool:
         accepting = pool.submit(accept, client, auth_headers, chapter["id"])
         assert entered.wait(3)
@@ -309,7 +310,7 @@ def test_cancelled_checker_cannot_promote_during_replacement_rollback_recovery(
     assert started.wait(3)
     old = jobs.write_registry.get(chapter["id"])
     assert old.kind == "check"
-    original_commit, original_compensate = Session.commit, routes.fail_unlaunched_job
+    original_commit, original_compensate = Session.commit, chapter_writing.fail_unlaunched_job
     failed_once = False
 
     def fail_commit(db):
@@ -326,7 +327,7 @@ def test_cancelled_checker_cannot_promote_during_replacement_rollback_recovery(
         return original_compensate(sf, job, **kwargs)
 
     monkeypatch.setattr(Session, "commit", fail_commit)
-    monkeypatch.setattr(routes, "fail_unlaunched_job", delay_compensation)
+    monkeypatch.setattr(chapter_writing, "fail_unlaunched_job", delay_compensation)
     with ThreadPoolExecutor(max_workers=1) as pool:
         request = pool.submit(client.post, path + "/write",
                               headers=conditional(auth_headers, current(client, auth_headers, chapter["id"])),
