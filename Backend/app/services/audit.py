@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import LLMCallAudit
-from app.llm.base import safe_finish_reason, safe_upstream_reason
+from app.llm.base import safe_finish_reason, safe_upstream_reason, token_count
+
+
+logger = logging.getLogger("uvicorn.error.ictw.llm_cache")
 
 
 def record_llm_call(
@@ -31,6 +35,14 @@ def record_llm_call(
     usage = getattr(client, "last_usage", None)
     if not isinstance(usage, dict):
         usage = {}
+    prompt_tokens = token_count(usage.get("prompt_tokens"))
+    cache_read = token_count(usage.get("cache_read_tokens"))
+    cache_miss = token_count(usage.get("cache_miss_tokens"))
+    if cache_read is not None or cache_miss is not None:
+        logger.info(
+            "LLM cache usage: role=%s prompt_tokens=%s cache_read_tokens=%s cache_miss_tokens=%s",
+            agent_role, prompt_tokens, cache_read, cache_miss,
+        )
     finish_reason = getattr(client, "last_finish_reason", None)
     db = session_factory()
     try:
@@ -39,9 +51,9 @@ def record_llm_call(
                 agent_role=agent_role,
                 model_name=str(getattr(client, "model_name", "") or ""),
                 duration_ms=duration_ms,
-                prompt_tokens=usage.get("prompt_tokens"),
-                completion_tokens=usage.get("completion_tokens"),
-                total_tokens=usage.get("total_tokens"),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=token_count(usage.get("completion_tokens")),
+                total_tokens=token_count(usage.get("total_tokens")),
                 finish_reason=safe_finish_reason(finish_reason),
                 error_code=error_code,
                 chapter_id=chapter_id,

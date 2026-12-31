@@ -29,6 +29,7 @@ from app.services.context import (
     pack_writer_context,
     prefilter_memory_candidates,
     prefilter_memory_candidates_v1,
+    reader_author_context,
     writing_reference_context,
 )
 
@@ -36,6 +37,7 @@ from app.services.context import (
 PRODUCTION_INPUT_V1 = "production-input-v1"
 PRODUCTION_INPUT_V2 = "production-input-v2"
 PRODUCTION_INPUT_V3 = "production-input-v3"
+PRODUCTION_INPUT_V4 = "production-input-v4"
 PRODUCTION_INPUT_VERSION = PRODUCTION_INPUT_V3
 
 from app.services.chapter_continuity import (
@@ -121,6 +123,10 @@ def _selected(chapter: Chapter) -> list[Character]:
 
 def _all_characters(db: Session, chapter: Chapter) -> list[Character]:
     return list(db.scalars(select(Character).where(Character.book_id == chapter.book_id).order_by(Character.id)).all())
+
+
+def reader_selected_characters(chapter: Chapter) -> list[Character]:
+    return [character for character in _selected(chapter) if character.book_id == chapter.book_id]
 
 
 def _projection_before(db: Session, chapter: Chapter) -> tuple[dict[str, dict[str, str]], list[dict[str, Any]]]:
@@ -831,6 +837,14 @@ def _stable_catalog(catalog: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
 
 def _input_fingerprint(snapshot: dict[str, Any]) -> str:
     """Fingerprint every frozen dependency after a candidate draft is bound."""
+    if snapshot["protocol_version"] == PRODUCTION_INPUT_V4:
+        payload = {key: value for key, value in snapshot.items() if key != "input_fingerprint"}
+        # Unselected role/profile fields are only displayed in repair choices.
+        # IDs and names are the frozen inputs to name-use classification.
+        payload["known_characters"] = [
+            {"id": item["id"], "name": item["name"]} for item in snapshot["known_characters"]
+        ]
+        return _sha256(_stable_json(payload))
     payload = {
         "protocol_version": snapshot["protocol_version"],
         "chapter": snapshot["chapter"],
@@ -856,6 +870,70 @@ def _input_fingerprint(snapshot: dict[str, Any]) -> str:
     if snapshot["protocol_version"] == PRODUCTION_INPUT_V3:
         payload["previous_chapter_identity"] = previous_context_identity(snapshot["previous_chapter_context"])
     return _sha256(_stable_json(payload))
+
+
+def freeze_reader_input(
+    db: Session, chapter: Chapter, draft_text: str, *, key: str, background: str | None,
+) -> dict[str, Any]:
+    """Freeze v4 author inputs and Reader background for the visible draft."""
+    selected = reader_selected_characters(chapter)
+    selected_payload = _selected_payload(selected)
+    exemptions = normalized_exemptions(chapter.exempted_character_names or [])
+    selected_ids = [character.id for character in selected]
+    known = _all_characters(db, chapter)
+    reference = "\n\n".join([
+        reader_author_context(chapter, selected, exemptions),
+        "# 前文背景（仅供承接参考）\n" + (background or "（无）"),
+    ])
+    catalog = [
+        _catalog_entry("draft", "draft", draft_text),
+        _catalog_entry("bible", "bible", chapter.user_prompt),
+        _catalog_entry("world", "world", chapter.book.world_setting),
+        _catalog_entry("authorization", "authorization", _stable_json({
+            "selected_character_ids": selected_ids, "exempted_names": exemptions,
+        })),
+    ]
+    catalog.extend(_catalog_entry("character", f"character:{card['id']}", _stable_json(card)) for card in selected_payload)
+    if background:
+        catalog.append(_catalog_entry("history", "reader_background", background))
+    # Historical names are background information. Only occurrences in the
+    # current draft and Bible require a present-chapter identity decision.
+    hits = _name_hits(
+        [("draft", draft_text), ("bible", chapter.user_prompt)], known, set(selected_ids), set(exemptions),
+    )
+    groups, candidate_groups = _name_groups(hits, {"draft": draft_text, "bible": chapter.user_prompt})
+    snapshot: dict[str, Any] = {
+        "protocol_version": PRODUCTION_INPUT_V4,
+        "chapter": {"id": chapter.id, "index": chapter.index, "title": chapter.title},
+        "draft": {"sha256": _sha256(draft_text), "source": "chapter"},
+        "bible": chapter.user_prompt,
+        "world": chapter.book.world_setting,
+        "selected_characters": selected_payload,
+        "known_characters": _selected_payload(known),
+        "normalized_exemptions": exemptions,
+        "reference_context": reference,
+        "reader_key": key,
+        "reader_background": background,
+        "source_catalog": catalog,
+        "name_hits": hits,
+        "name_groups": groups,
+        "name_candidate_groups": candidate_groups,
+    }
+    snapshot["input_fingerprint"] = _input_fingerprint(snapshot)
+    return snapshot
+
+
+def _is_frozen_reader_input_current(db: Session, chapter: Chapter, snapshot: dict[str, Any]) -> bool:
+    from app.services.reader_context import reader_input_key
+
+    background = snapshot.get("reader_background")
+    if background is not None and not isinstance(background, str):
+        return False
+    key = reader_input_key(db, chapter)
+    if snapshot.get("reader_key") != key:
+        return False
+    expected = freeze_reader_input(db, chapter, chapter.draft_text, key=key, background=background)
+    return snapshot["input_fingerprint"] == expected["input_fingerprint"]
 
 
 def _limitations(db: Session, chapter: Chapter) -> list[dict[str, Any]]:
@@ -1288,7 +1366,9 @@ def bind_selected_candidate_draft(prepared: dict[str, Any], draft_text: str) -> 
 
 def is_frozen_input_current(db: Session, chapter: Chapter, snapshot: dict[str, Any]) -> bool:
     """Check real dependencies without replacing a frozen reference with today’s text."""
-    if not isinstance(snapshot, dict) or snapshot.get("protocol_version") not in {PRODUCTION_INPUT_V1, PRODUCTION_INPUT_V2, PRODUCTION_INPUT_V3}:
+    if not isinstance(snapshot, dict) or snapshot.get("protocol_version") not in {
+        PRODUCTION_INPUT_V1, PRODUCTION_INPUT_V2, PRODUCTION_INPUT_V3, PRODUCTION_INPUT_V4,
+    }:
         return False
     version = snapshot["protocol_version"]
     try:
@@ -1307,6 +1387,8 @@ def is_frozen_input_current(db: Session, chapter: Chapter, snapshot: dict[str, A
         return False
     if draft_source not in {"chapter", "candidate"}:
         return False
+    if version == PRODUCTION_INPUT_V4:
+        return draft_source == "chapter" and _is_frozen_reader_input_current(db, chapter, snapshot)
     if snapshot.get("bible") != chapter.user_prompt or snapshot.get("world") != chapter.book.world_setting:
         return False
     selected = _selected(chapter)

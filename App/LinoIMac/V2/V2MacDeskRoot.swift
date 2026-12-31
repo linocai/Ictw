@@ -519,22 +519,6 @@ private struct V2MacBookRow: View {
                         .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
                 }
                 Spacer()
-                if book.archiveAttentionCount > 0 {
-                    HStack(spacing: 5) {
-                        V2DeskStatusMark(marker: .unreliable, diameter: 7)
-                        Text("\(book.archiveAttentionCount) 章记忆待重整")
-                    }
-                    .font(V2DeskType.control(11.5))
-                    .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                } else if book.archivePendingCount > 0 {
-                    Text("正在整理记忆")
-                        .font(V2DeskType.control(11.5))
-                        .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                } else {
-                    Text("最近更新")
-                        .font(V2DeskType.control(11.5))
-                        .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                }
                 Button(action: remove) { Image(systemName: "ellipsis") }
                     .buttonStyle(.plain)
                     .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
@@ -570,6 +554,7 @@ struct V2MacWorkspaceDesk: View {
     @State private var showingSyncCenter = false
     @State private var showReopenConfirmation = false
     @State private var showAcceptWarning = false
+    @State private var acceptance: (draft: Chapter, overrideChecker: Bool, allowShortDraft: Bool, message: String)?
     @State private var showRewriteConfirmation = false
     @State private var showDeleteConfirmation = false
     @State private var showReader = false
@@ -648,8 +633,6 @@ struct V2MacWorkspaceDesk: View {
             .animation(V2DeskMotion.sheet(reduceMotion: reduceMotion), value: contextOpen)
         }
         .task(id: session.currentBook?.id) { await loadBook() }
-        // Archive retry keeps a finalized chapter finalized; watching only
-        // `status` leaves the rail's old archive-attention marker behind.
         .onChange(of: editor.currentChapter) { _, _ in
             if let chapter = editor.currentChapter, chapter.bookId == session.currentBook?.id {
                 workspace.upsert(chapter)
@@ -692,39 +675,14 @@ struct V2MacWorkspaceDesk: View {
                 previewUnavailable: pendingImpact == nil
             ))
         }
-        .confirmationDialog("仍然接受这一章？", isPresented: $showAcceptWarning, titleVisibility: .visible) {
+        .confirmationDialog("仍然接受这一章？", isPresented: $showAcceptWarning, titleVisibility: .visible, presenting: acceptance) { confirmation in
             Button("接受这一章", role: .destructive) {
-                accept(
-                    overrideChecker: editor.preflightAcceptanceMessage == nil,
-                    allowShortDraft: editor.preflightAcceptanceMessage != nil
-                )
+                guard editor.currentChapter == confirmation.draft else { return }
+                accept(overrideChecker: confirmation.overrideChecker, allowShortDraft: confirmation.allowShortDraft)
             }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text(editor.preflightAcceptanceMessage ?? "这一章会被记为完成；当前检查提出的问题将不再提醒你。")
-        }
-        .confirmationDialog(
-            "历史资料有待处理项",
-            isPresented: Binding(
-                get: { editor.pendingProductionContext != nil },
-                set: { if !$0 { editor.dismissProductionContextConfirmation() } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let recovery = editor.pendingProductionContext?.readiness.recommendedRecovery,
-               let target = workspace.chapters.first(where: { $0.id == recovery.chapterId }) {
-                Button("查看第 \(recovery.index) 章") {
-                    editor.dismissProductionContextConfirmation()
-                    Task { await navigate(to: target) }
-                }
-            }
-            Button("知情继续", role: .destructive) {
-                guard let pending = editor.pendingProductionContext else { return }
-                Task { if let chapter = await editor.confirmProductionContextAndContinue(pending) { workspace.upsert(chapter) } }
-            }
-            Button("返回", role: .cancel) { editor.dismissProductionContextConfirmation() }
-        } message: {
-            Text(productionContextMessage)
+        } message: { confirmation in
+            Text(confirmation.message)
         }
         .confirmationDialog(V2DeskRewriteConfirmation.title, isPresented: $showRewriteConfirmation, titleVisibility: .visible) {
             Button("重写", role: .destructive) { rewrite() }
@@ -772,20 +730,11 @@ struct V2MacWorkspaceDesk: View {
             connectionInterrupted: editor.pollingConnectionInterrupted,
             taskMonitoringMessage: editor.taskMonitoringMessage,
             preflightAcceptanceMessage: editor.preflightAcceptanceMessage,
-            canRetryGeneratedCandidateChecker: editor.candidateCheckerRetrySourceJobID != nil,
-                generatedCandidateCheckerUnavailable: editor.failedCandidateCheckerResult?.status == "unavailable",
             checkerTarget: editor.checkerTarget,
+            taskKind: editor.taskKind,
+            canCancelJob: editor.canCancelJob,
             isLastChapterInBook: V2DeskChapterPosition.isLastChapter(editor.currentChapter?.id, in: workspace.chapters)
         ))
-    }
-
-    private var productionContextMessage: String {
-        guard let pending = editor.pendingProductionContext else { return "" }
-        let chapters = pending.readiness.limitations
-            .sorted { $0.index < $1.index }
-            .map { "第 \($0.index) 章：\($0.reason)" }
-            .joined(separator: "\n")
-        return "\(chapters)\n\n这些资料尚不完整。你可以先恢复建议章节，或仅本次知情后继续\(pending.action.title)。"
     }
 
     private func loadBook() async {
@@ -847,7 +796,11 @@ struct V2MacWorkspaceDesk: View {
     }
 
     private func selectChapterID(_ id: String?) {
-        if selectedChapterID != id { chapterNavigationID = UUID() }
+        if selectedChapterID != id {
+            chapterNavigationID = UUID()
+            showAcceptWarning = false
+            acceptance = nil
+        }
         selectedChapterID = id
     }
 
@@ -872,19 +825,38 @@ struct V2MacWorkspaceDesk: View {
         case .generate, .retryGeneration: Task { if let chapter = await editor.generate() { workspace.upsert(chapter) } }
         case .cancelGeneration: Task { if let chapter = await editor.cancelWriting() { workspace.upsert(chapter) } }
         case .rerunChecker: Task { _ = await editor.rerunChecker() }
-        case .retryGeneratedCandidateChecker: Task { if let chapter = await editor.retryGeneratedCandidateChecker() { workspace.upsert(chapter) } }
-        case .accept: accept(overrideChecker: false)
-        case .acceptWithWarning: showAcceptWarning = true
-        case .retryArchive: Task { if let chapter = await editor.retryArchive() { workspace.upsert(chapter) } }
+        case .accept: accept()
+        case .acceptWithWarning: askForAcceptance()
         case .refreshTaskStatus: Task { if let chapter = await editor.refreshTaskStatus() { workspace.upsert(chapter) } }
         case .startNewChapter: createChapter()
         case .openSettings: sheet = .settings
+        case .openReaderBackground:
+            contextFace = .background
+            contextOpen = true
         case .none: break
         }
     }
 
-    private func accept(overrideChecker: Bool, allowShortDraft: Bool = false) {
+    private func askForAcceptance() {
+        guard let draft = editor.currentChapter else { return }
+        let shortWarning = editor.preflightAcceptanceMessage
+        let overrideChecker: Bool
+        if case .failed("checker_override_required", _, _) = editor.writingPhase {
+            overrideChecker = true
+        } else {
+            overrideChecker = !editor.checkerAppliesToVisibleDraft || editor.checkerResult?.displayVerdict != "passed"
+        }
+        let checkerWarning = overrideChecker ? "当前正文尚未通过检查，你可以确认后定稿。" : nil
+        let message = [shortWarning, checkerWarning].compactMap { $0 }.joined(separator: "\n\n")
+        acceptance = (draft, overrideChecker, shortWarning != nil, message)
+        showAcceptWarning = true
+    }
+
+    private func accept(overrideChecker: Bool = false, allowShortDraft: Bool = false) {
+        guard let draft = editor.currentChapter, draft.id == selectedChapterID, draft.bookId == session.currentBook?.id else { return }
+        let navigationID = chapterNavigationID
         Task {
+            guard chapterNavigationID == navigationID, editor.currentChapter == draft else { return }
             if let chapter = await editor.accept(
                 overrideChecker: overrideChecker, allowShortDraft: allowShortDraft
             ) { workspace.upsert(chapter) }
@@ -1033,7 +1005,7 @@ struct V2MacWorkspaceDesk: View {
             V2MacDeskIconButton(symbol: "square.and.arrow.down", label: "导出") { sheet = .export }
             V2MacDeskIconButton(symbol: "gearshape", label: "设置") { sheet = .settings }
             if !usesInlineContext {
-                V2MacDeskIconButton(symbol: "sidebar.right", label: "意图与证据") { contextOpen.toggle() }
+                V2MacDeskIconButton(symbol: "sidebar.right", label: "本章资料") { contextOpen.toggle() }
             }
         }
         .padding(.horizontal, 12)
@@ -1044,10 +1016,10 @@ struct V2MacWorkspaceDesk: View {
 }
 
 enum V2MacContextFace: String, CaseIterable, Identifiable {
-    case intent, evidence, memory
+    case intent, evidence, background
     var id: String { rawValue }
     var title: String {
-        switch self { case .intent: "本章意图"; case .evidence: "证据"; case .memory: "这一章留下的" }
+        switch self { case .intent: "本章意图"; case .evidence: "检查结果"; case .background: "本章背景" }
     }
 }
 
@@ -1089,7 +1061,6 @@ private struct V2MacChapterRail: View {
                             V2MacChapterRailRow(
                                 chapter: chapter,
                                 selected: chapter.id == selectedID,
-                                current: chapter.id == editor.currentChapter?.id,
                                 collapsed: collapsed
                             ) { onSelect(chapter) }
                             .id(chapter.id)
@@ -1155,24 +1126,12 @@ private struct V2MacRailFooter: View {
 private struct V2MacChapterRailRow: View {
     let chapter: ChapterSummary
     let selected: Bool
-    let current: Bool
     let collapsed: Bool
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
 
-    private var archiveRailState: ChapterArchiveRailState {
-        ChapterArchiveRailState.resolve(
-            status: chapter.archiveStatus, canRetry: chapter.archiveCanRetry,
-            effectiveStatus: chapter.archiveEffectiveStatus,
-            latestAttemptStatus: chapter.archiveLatestAttemptStatus,
-            stateUncertaintyCount: chapter.archiveStateUncertaintyCount
-        )
-    }
-
     private var marker: V2DeskMarker {
-        if chapter.status == "finalized" { return .confirmed }
-        if archiveRailState == .attention { return .unreliable }
-        return .notYetHappened
+        chapter.status == "finalized" ? .confirmed : .notYetHappened
     }
 
     var body: some View {
@@ -1188,37 +1147,20 @@ private struct V2MacChapterRailRow: View {
                 }
                 V2DeskStatusMark(marker: marker, diameter: 6)
                 if !collapsed {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(chapter.title.isEmpty ? "未命名" : chapter.title)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if let label = archiveRailState.label {
-                            Text(label)
-                                .font(V2DeskType.control(9.5))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                                .allowsTightening(true)
-                                .truncationMode(.tail)
-                                .foregroundStyle(archiveRailState == .attention ? V2DeskPalette.color(.danger, scheme: colorScheme) : V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(chapter.title.isEmpty ? "未命名" : chapter.title)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .font(V2DeskType.control(selected ? 12 : 11.5, weight: selected ? .medium : .regular))
             .foregroundStyle(selected ? V2DeskPalette.color(.ink, scheme: colorScheme) : V2DeskPalette.color(.tertiaryInk, scheme: colorScheme))
             .frame(maxWidth: .infinity, minHeight: selected ? 34 : 30, alignment: .leading)
             .padding(.horizontal, collapsed ? 13 : 10)
-            .background {
-                ZStack {
-                    if selected { V2DeskPalette.color(.desk, scheme: colorScheme) }
-                    if archiveRailState == .attention { V2MacDeskStripeBackground().opacity(selected ? 0.42 : 0.7) }
-                }
-            }
+            .background(selected ? V2DeskPalette.color(.desk, scheme: colorScheme) : .clear)
             .overlay(alignment: .leading) {
                 if selected {
                     Rectangle()
-                        .fill(current && archiveRailState == .attention ? V2DeskPalette.color(.danger, scheme: colorScheme) : V2DeskPalette.color(.accent, scheme: colorScheme))
+                        .fill(V2DeskPalette.color(.accent, scheme: colorScheme))
                         .frame(width: 2)
                 }
             }

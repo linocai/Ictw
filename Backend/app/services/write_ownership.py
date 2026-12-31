@@ -31,14 +31,16 @@ def invalidate_writer_inputs(db: Session, chapters: Iterable[Chapter]) -> list[I
             chapter.status = "draft_ready" if chapter.draft_text.strip() else "draft"
         job_ids = list(db.scalars(select(JobRun.id).where(
             JobRun.chapter_id == chapter.id,
-            JobRun.kind == "write",
+            (JobRun.kind == "write") | (
+                JobRun.kind.in_(("reader", "check"))
+                & (JobRun.model_binding_snapshot["protocol_version"].as_string() == "production-input-v4")
+            ),
             JobRun.phase.notin_(("done", "failed", "cancelled")),
         )).all())
         db.execute(
             update(JobRun)
             .where(
                 JobRun.id.in_(job_ids),
-                JobRun.kind == "write",
                 JobRun.phase.notin_(("done", "failed", "cancelled")),
             )
             .values(

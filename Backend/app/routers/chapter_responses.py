@@ -16,6 +16,7 @@ from app.services.archive_v2 import (
 )
 from app.services.checker_validation import public_context_limitations
 from app.services.context import draft_fingerprint
+from app.services.write_jobs import VISIBLE_DRAFT_PROTOCOL, is_visible_draft_run
 
 
 def _chapter_read(chapter: Chapter) -> ChapterRead:
@@ -117,7 +118,7 @@ def _public_error_context(value: object) -> dict:
     if isinstance(interrupted, str) and interrupted in {"pending", "selecting_memory", "writing", "validating", "checking", "extracting"}:
         public["interrupted_phase"] = interrupted
     state = value.get("manuscript_state")
-    if isinstance(state, str) and state in {"unchanged", "generated_candidate_retained", "accepted", "unknown"}:
+    if isinstance(state, str) and state in {"unchanged", "generated_candidate_retained", "visible_draft_retained", "accepted", "unknown"}:
         public["manuscript_state"] = state
     reason = value.get("reason_code")
     if isinstance(reason, str) and reason in CHECKER_REASON_MESSAGES:
@@ -185,7 +186,11 @@ def _candidate_checker_input_current(
     if (chapter.status == "finalized"
             or candidate.chapter_id != chapter.id or latest.chapter_id != chapter.id
             or latest.chapter_write_generation != chapter.write_generation
-            or candidate.deterministic_violations or not isinstance(snapshot, dict)):
+            or candidate.deterministic_violations or not isinstance(snapshot, dict)
+            or snapshot.get("protocol_version") == VISIBLE_DRAFT_PROTOCOL):
+        return False
+    visible = _current_candidate(db, chapter)
+    if visible is not None and visible.checker_input_snapshot.get("protocol_version") == VISIBLE_DRAFT_PROTOCOL:
         return False
     draft = snapshot.get("draft")
     return bool(
@@ -267,12 +272,38 @@ def _extract_outcome_is_current(db: Session, chapter: Chapter, run: JobRun) -> b
     )
 
 
+def _visible_draft_job_status(chapter: Chapter, run: JobRun, checker_result: dict | None) -> WriteJobStatus:
+    terminal = run.phase in {"done", "failed", "cancelled"}
+    snapshot = run.input_snapshot if isinstance(run.input_snapshot, dict) else {}
+    draft = snapshot.get("draft") or {}
+    target = "visible_draft" if draft.get("source") == "chapter" else None
+    current = run.chapter_write_generation == chapter.write_generation
+    if target:
+        current = current and draft.get("sha256") == hashlib.sha256(chapter.draft_text.encode()).hexdigest()
+    violations = [
+        {key: item[key] for key in ("code", "message", "current_chars") if key in item}
+        for item in run.violations or []
+        if isinstance(item, dict) and item.get("code") in {"empty_body", "minimum_length", "length_truncated"}
+    ]
+    return WriteJobStatus(
+        chapter_id=chapter.id, job_id=run.id, kind=run.kind, phase=run.phase, attempt=run.attempt,
+        outcome_current=current if terminal or target else None,
+        chapter=_chapter_read(chapter) if terminal or target else None,
+        error_code=run.error_code, error_message=run.error_message, error_context=_public_error_context(run.error_context),
+        violations=violations or None,
+        visible_checker_result=checker_result if current or run.kind == "reader" else None,
+        checker_target=target,
+    )
+
+
 def _job_status_from_run(
     chapter: Chapter,
     run: JobRun,
     visible_checker_result: dict | None = None,
     db: Session | None = None,
 ) -> WriteJobStatus:
+    if is_visible_draft_run(run):
+        return _visible_draft_job_status(chapter, run, visible_checker_result)
     outcome_current = None
     if run.phase in {"done", "failed", "cancelled"}:
         if run.kind == "write" and run.chapter_write_generation is not None:
@@ -400,13 +431,16 @@ def _visible_checker_result(db: Session, chapter: Chapter) -> dict | None:
     candidate = _current_candidate(db, chapter)
     if candidate is None or candidate.draft_text != chapter.draft_text:
         return None
-    fingerprint = _candidate_fingerprint(chapter, candidate)
     result = candidate.checker_result or {}
     snapshot = candidate.checker_input_snapshot
+    if not isinstance(snapshot, dict):
+        return None
+    # v4 uses original history and fixed cards. A legacy archive's dynamic
+    # field projection can change without changing this review's input.
+    v3 = snapshot.get("protocol_version") == VISIBLE_DRAFT_PROTOCOL
+    fingerprint = candidate.draft_fingerprint if v3 else _candidate_fingerprint(chapter, candidate)
     if (
-        not isinstance(snapshot, dict)
-        or
-        candidate.bible_sha256 != hashlib.sha256(chapter.user_prompt.encode()).hexdigest()
+        not fingerprint or candidate.bible_sha256 != hashlib.sha256(chapter.user_prompt.encode()).hexdigest()
         or candidate.draft_fingerprint != fingerprint
         or result.get("draft_fingerprint") != fingerprint
         or candidate.checker_input_fingerprint != snapshot.get("input_fingerprint")

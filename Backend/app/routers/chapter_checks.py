@@ -49,6 +49,7 @@ from app.services.checker_validation import public_context_limitations
 from app.services.content_revisions import require_matching_revision
 from app.services.context import draft_fingerprint, nonspace_len
 from app.services.personas import get_persona
+from app.services.production_context import PRODUCTION_INPUT_V4
 from app.services.write_jobs import (
     WriteJob,
     WriteJobConflict,
@@ -542,6 +543,15 @@ def retry_failed_writer_checker(
     if chapter.status == "finalized":
         raise HTTPException(status_code=409, detail={"code": "checker_retry_not_available", "message": "当前正文已经接受，旧生成稿不能再替换正文"})
     snapshot = latest.input_snapshot
+    visible = _current_candidate(db, chapter)
+    if (
+        (isinstance(snapshot, dict) and snapshot.get("protocol_version") == PRODUCTION_INPUT_V4)
+        or (visible is not None and visible.checker_input_snapshot.get("protocol_version") == PRODUCTION_INPUT_V4)
+    ):
+        raise HTTPException(status_code=409, detail={
+            "code": "checker_retry_not_available",
+            "message": "请复查当前正文，旧生成稿不能替换正文",
+        })
     if not _candidate_checker_input_current(db, chapter, candidate, latest):
         raise HTTPException(status_code=409, detail={"code": "checker_retry_input_changed", "message": "原写作候选或其冻结输入已变化，不能只重试检查"})
     if write_registry.get_live(chapter.id) is not None:

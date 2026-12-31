@@ -699,6 +699,26 @@ def writing_reference_context(
     )
 
 
+def reader_author_context(chapter: Chapter, selected: list[Character], exemptions: list[str]) -> str:
+    """Render shared v4 author inputs without projecting archived state."""
+    allowed_names = "、".join(character.name for character in selected) or "（没有已选人物）"
+    exempted_names = "、".join(exemptions) or "（无）"
+    cards = "\n\n".join(
+        f"## {character.name}（{character.role}）\n{character.fixed_profile}" for character in selected
+    )
+    return "\n\n".join([
+        "# 世界观（原文）\n" + (chapter.book.world_setting or "（无）"),
+        (
+            "# 本章人物授权\n"
+            f"已选人物：{allowed_names}\n"
+            f"仅可提及的姓名豁免：{exempted_names}\n"
+            "已选人物可以出场或被提及，无需全部写入。姓名豁免只允许提及姓名。"
+            "按人物卡区分身份，前文及背景不会授予额外的出场、关系或状态。"
+        ),
+        "# 已选人物卡（固定设定原文）\n" + (cards or "（无）"),
+    ])
+
+
 def source_selector_user_message(chapter: Chapter, blocks: list[MemoryBlock], budget: int, *,
                                  dynamic_fields_by_character: dict[str, dict[str, Any]] | None = None,
                                  unknown_state_slots: list[dict[str, Any]] | None = None) -> str:

@@ -124,19 +124,24 @@ def job(chapter, phase=None, kind=None):
                       "done" if archived == "complete" else
                       "writing" if chapter["status"] == "writing" else "idle")
     kind = kind or STATE["options"].get("job_kind") or ("extract" if archived else "write")
+    v3_visible_writer = kind == "write" and STATE["options"].get("v3_visible_writer") and phase in ("checking", "done", "failed", "cancelled")
+    if v3_visible_writer and chapter["status"] == "writing":
+        chapter["status"] = "draft_ready"
+        chapter["draft_text"] = "虚构的 Writer 新稿。"
+        chapter["content_revision"] += 1
     if phase == "done" and kind == "write" and chapter["status"] == "writing":
         chapter["status"] = "draft_ready"
         if STATE["options"].get("job_advances_revision"):
             chapter["content_revision"] += 1
     result = dict(chapter_id=chapter["id"], job_id=chapter["id"] + "-job",
         outcome_current=STATE["options"].get("job_outcome_current", True), phase=phase, kind=kind,
-        chapter=copy.deepcopy(chapter) if phase == "done" else None,
+        chapter=copy.deepcopy(chapter) if phase == "done" or v3_visible_writer else None,
         visible_checker_result=None if STATE["options"].get("job_without_visible_checker") else STATE["checker"].get(chapter["id"]),
         can_retry_checker=bool(STATE["options"].get("can_retry_checker")),
         checker_source_job_id=chapter["id"] + "-source" if STATE["options"].get("can_retry_checker") else None)
     if STATE["options"].get("job_id_suffix"):
         result["job_id"] = chapter["id"] + STATE["options"]["job_id_suffix"]
-    if kind == "check":
+    if kind == "check" or v3_visible_writer:
         result["checker_target"] = STATE["options"].get("checker_target", "visible_draft")
     if phase == "failed":
         if kind == "check":
@@ -467,6 +472,25 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         LOCK.acquire()
                 return self.send(200, saved)
+            if action.startswith("v3/"):
+                action = action.removeprefix("v3/")
+                if self.command == "POST" and self.headers.get("If-Match") != f'"{chapter["content_revision"]}"':
+                    return self.send(409, {"detail": {"code": "write_conflict", "message": "章节版本已更新"}})
+            if action == "background":
+                captured_background = {"text": options.get("reader_background"), "stale": options.get("reader_background_stale", False)}
+                pause_at(options.get("background_response_gate"))
+                return self.send(200, captured_background)
+            if action == "background/refresh":
+                STATE["options"].update(reader_background="合成的前文背景。", reader_background_stale=False)
+                return self.send(200, job(chapter, "done", "reader"))
+            if action == "write/cancel":
+                expected = cid + options.get("job_id_suffix", "-job")
+                if payload.get("job_id") != expected:
+                    return self.send(409, {"detail": {"code": "write_job_changed", "message": "任务已变化"}})
+                if chapter["status"] == "writing":
+                    chapter["status"] = "draft_ready"
+                STATE["options"].update(job_phase="cancelled")
+                return self.send(200, chapter)
             if action == "reopen":
                 chapter["status"] = "draft_ready"
                 chapter["content_revision"] += 1
@@ -625,13 +649,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(409, {"detail": {"code": "checker_override_required",
                         "message": "设定已更新，请重新检查"}})
                 chapter["status"] = "finalized"
-                chapter["archive"] = archive("complete")
+                chapter["archive"] = archive("direct")
+                chapter["content_revision"] += 1
                 if mode in ("lost", "lost_and_blocked"):
                     STATE["options"]["get_blocked"] = mode == "lost_and_blocked"
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     return
-                return self.send(200, job(chapter, "done", "extract"))
+                return self.send(200, job(chapter, "done", "accept"))
             if action == "archive/retry":
                 if options.get("archive_reject"):
                     return self.send(409, {"detail": {"code": "archive_unavailable", "message": "当前归档不能开始"}})
@@ -641,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
                 if options.get("write_reject"):
                     return self.send(409, {"detail": {"code": "bible_empty", "message": "本章意图为空"}})
                 chapter["status"] = "writing"
-                return self.send(200, job(chapter, "writing", "write"))
+                return self.send(200, job(chapter, options.get("write_start_phase", "writing"), "write"))
             if action == "inspirations":
                 if options.get("inspiration_success"):
                     return self.send(200, {"cards": [dict(title="方向一", body="虚构的文学构思。", history_basis=None, note=None, history_chapter_indexes=[])]})

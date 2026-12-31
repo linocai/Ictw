@@ -1,5 +1,10 @@
 import Foundation
 
+struct ReaderBackground: Decodable, Equatable, Sendable {
+    var text: String?
+    var stale: Bool
+}
+
 struct Violation: Codable, Hashable, Sendable {
     var code: String
     var message: String
@@ -212,7 +217,7 @@ enum ChapterJobReconciler {
             // be a prior cross-device result.  Never let it repaint a newer
             // manuscript or re-authorize it after inputs changed elsewhere.
             if chapter.status == "finalized",
-               !(["extract", "check"].contains(status.kind) && status.outcomeCurrent == true) {
+               !(["extract", "check", "reader", "accept"].contains(status.kind) && status.outcomeCurrent == true) {
                 return .obsoleteTerminal
             }
             switch status.outcomeCurrent {
@@ -229,7 +234,7 @@ enum ChapterJobReconciler {
             // describes that same finalized text and is equally safe to
             // restore; Writer outcomes are never allowed to repaint it.
             if chapter.status == "finalized",
-               !(["extract", "check"].contains(status.kind) && status.outcomeCurrent == true) {
+               !(["extract", "check", "reader"].contains(status.kind) && status.outcomeCurrent == true) {
                 return .obsoleteTerminal
             }
             switch status.outcomeCurrent {
@@ -239,7 +244,7 @@ enum ChapterJobReconciler {
             }
         case "cancelled":
             if hasLocalInputDivergence
-                || (chapter.status == "finalized" && !(status.kind == "check" && status.outcomeCurrent == true)) {
+                || (chapter.status == "finalized" && !(["check", "reader"].contains(status.kind) && status.outcomeCurrent == true)) {
                 return .obsoleteTerminal
             }
             switch status.outcomeCurrent {
@@ -288,7 +293,7 @@ enum ChapterJobFailureStage {
             return .deterministicValidation
         }
         switch status.errorContext?.agentRole {
-        case "memory_selector": return .memorySelection
+        case "memory_selector", "reader": return .memorySelection
         case "writer": return .drafting
         case "checker": return .bibleChecking
         case "extractor": return .extraction
@@ -363,10 +368,10 @@ enum ChapterGenerationStage: Int, CaseIterable, Equatable, Sendable {
 
     var label: String {
         switch self {
-        case .memorySelection: return "整理记忆"
+        case .memorySelection: return "整理前文背景"
         case .drafting: return "整章写作"
         case .deterministicValidation: return "确定性校验"
-        case .bibleChecking: return "Bible 检查"
+        case .bibleChecking: return "审稿"
         case .extraction: return "提取归档"
         case .completed: return "完成"
         case .acceptance: return "接受正文"
@@ -376,7 +381,7 @@ enum ChapterGenerationStage: Int, CaseIterable, Equatable, Sendable {
     /// `acceptance` is a request-state label rather than a writer pipeline
     /// step. Keep the established progress strip stable while still allowing
     /// a persisted failure to name this exact action.
-    static var displayedCases: [Self] { allCases.filter { $0 != .acceptance } }
+    static var displayedCases: [Self] { allCases.filter { $0 != .extraction && $0 != .acceptance } }
 }
 
 enum ChapterGenerationStepState: Equatable, Sendable {
@@ -423,11 +428,11 @@ enum ChapterWritingPhase: Equatable, Sendable {
 
     var label: String? {
         switch self {
-        case .selectingMemory: return "正在整理相关记忆"
+        case .selectingMemory: return "Reader 正在整理前文背景"
         case .writing: return "正在整章写作（第 1/2 次）"
         case .writingAttempt(let attempt): return "正在整章写作（第 \(attempt)/2 次）"
         case .validating: return "正在进行确定性校验"
-        case .checking: return "正在进行 Bible 检查"
+        case .checking: return "正在审阅当前正文"
         case .legacyRevising: return "旧版任务记录"
         case .extracting: return "Extractor 正在整理本章记忆"
         case .accepting: return "正在确认接受这章正文"

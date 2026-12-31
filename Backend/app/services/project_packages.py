@@ -55,7 +55,7 @@ from app.services.search_index import rebuild_book_search_index
 
 
 PROJECT_MEDIA_TYPE = "application/vnd.ictw.project+zip"
-PROJECT_FORMAT_VERSION = 4
+PROJECT_FORMAT_VERSION = 5
 PROJECT_ENTRY_NAMES = (
     "book.json",
     "characters.json",
@@ -340,7 +340,7 @@ def _validate_legacy_memory(value: Any, *, chapter: dict[str, Any], character_id
         keys.add(key)
 
 
-def _package_entries(db: Session, book: Book) -> dict[str, bytes]:
+def _package_entries(db: Session, book: Book, *, version: int = 4) -> dict[str, bytes]:
     chapters = db.scalars(
         select(Chapter).where(Chapter.book_id == book.id).order_by(Chapter.index, Chapter.id)
     ).all()
@@ -510,6 +510,8 @@ def _package_entries(db: Session, book: Book) -> dict[str, bytes]:
                     "atomic_memories": _safe_json(chapter.atomic_memories, field="chapter atomic_memories"),
                     "exempted_character_names": _safe_json(chapter.exempted_character_names, field="chapter exempted names"),
                     "status": chapter.status,
+                    **({"direct": chapter.status == "finalized" and chapter.archive_status == "direct"}
+                       if version >= 5 else {}),
                     "source": chapter.source,
                     "character_ids": links_by_chapter.get(chapter.id, []),
                     "legacy_memory": _legacy_memory(db, chapter) if health[chapter.id]["archive_schema"] == "legacy" else None,
@@ -537,10 +539,18 @@ def _package_entries(db: Session, book: Book) -> dict[str, bytes]:
 
 
 def export_project_package(db: Session, book: Book) -> bytes:
-    entries = _package_entries(db, book)
+    # Keep old books portable to v4 readers until a 3.0-only feature is used.
+    needs_v5 = any(db.scalar(select(model.id).where(model.book_id == book.id, predicate).limit(1))
+                   for model, predicate in (
+                       (Chapter, Chapter.archive_status == "direct"),
+                       (BookAgentPersona, BookAgentPersona.agent_role == "reader"),
+                       (BookAgentModelBinding, BookAgentModelBinding.agent_role == "reader"),
+                   ))
+    version = PROJECT_FORMAT_VERSION if needs_v5 else 4
+    entries = _package_entries(db, book, version=version)
     manifest = {
         "format": "ictwbook",
-        "format_version": PROJECT_FORMAT_VERSION,
+        "format_version": version,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "entries": {
             name: {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
@@ -594,7 +604,7 @@ def _read_project_package(payload: bytes) -> dict[str, Any]:
         manifest["format"] != "ictwbook"
         or not isinstance(manifest["format_version"], int)
         or isinstance(manifest["format_version"], bool)
-        or manifest["format_version"] not in {1, 2, 3, PROJECT_FORMAT_VERSION}
+        or manifest["format_version"] not in {1, 2, 3, 4, PROJECT_FORMAT_VERSION}
     ):
         raise ProjectPackageError("unsupported project package format")
     _string(manifest["created_at"], field="manifest creation time", maximum=100, allow_empty=False)
@@ -617,7 +627,7 @@ def _validated_records(decoded: dict[str, Any]) -> dict[str, Any]:
     if (
         not isinstance(package_format, int)
         or isinstance(package_format, bool)
-        or package_format not in {1, 2, 3, PROJECT_FORMAT_VERSION}
+        or package_format not in {1, 2, 3, 4, PROJECT_FORMAT_VERSION}
     ):
         raise ProjectPackageError("unsupported project package format")
     book = _mapping(decoded["book.json"], field="book", exact_keys={"title", "world_setting"})
@@ -652,7 +662,8 @@ def _validated_records(decoded: dict[str, Any]) -> dict[str, Any]:
                 "id", "index", "title", "user_prompt", "target_word_count", "author_note", "draft_text",
                 "headline", "long_summary", "state_changes", "unresolved_items", "atomic_memories",
                 "exempted_character_names", "status", "source", "character_ids",
-            } | ({"legacy_memory"} if package_format >= 3 else set()),
+            } | ({"legacy_memory"} if package_format >= 3 else set())
+              | ({"direct"} if package_format >= 5 else set()),
         )
         source_id = _string(row["id"], field="chapter id", maximum=200, allow_empty=False)
         index = _int(row["index"], field="chapter index", minimum=1)
@@ -674,6 +685,12 @@ def _validated_records(decoded: dict[str, Any]) -> dict[str, Any]:
         _safe_json(row["unresolved_items"], field="chapter unresolved_items")
         _safe_json(row["atomic_memories"], field="chapter atomic_memories")
         _safe_json(row["exempted_character_names"], field="chapter exempted names")
+        if package_format >= 5:
+            if not isinstance(row["direct"], bool):
+                raise ProjectPackageError("invalid direct finalization flag")
+            if row["direct"] and (row["status"] != "finalized" or not row["draft_text"].strip()
+                                  or row.get("legacy_memory") is not None):
+                raise ProjectPackageError("invalid direct finalization")
         _validate_legacy_memory(row.get("legacy_memory"), chapter=row, character_ids=character_ids)
     persona_roles: set[str] = set()
     for item in personas:
@@ -714,6 +731,8 @@ def _validated_records(decoded: dict[str, Any]) -> dict[str, Any]:
         if chapter_id not in chapter_ids or chapter_id in archive_chapters:
             raise ProjectPackageError("duplicate or unknown archive chapter")
         archive_chapters.add(chapter_id)
+        if chapters_by_source[chapter_id].get("direct"):
+            raise ProjectPackageError("direct finalization cannot carry an archive")
         if chapters_by_source[chapter_id].get("legacy_memory") is not None:
             raise ProjectPackageError("chapter cannot have both legacy and v2 memory")
         contract_version = LEGACY_ARCHIVE_CONTRACT_VERSION
@@ -952,7 +971,7 @@ def import_project_package(db: Session, payload: bytes) -> tuple[Book, list[dict
                 atomic_memories=item["atomic_memories"],
                 exempted_character_names=item["exempted_character_names"],
                 status=status,
-                archive_status="stale",
+                archive_status="direct" if item.get("direct") else "stale",
                 legacy_archive_eligible=item.get("legacy_memory") is not None,
                 source=item["source"],
             )

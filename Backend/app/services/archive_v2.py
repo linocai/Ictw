@@ -1269,7 +1269,7 @@ def active_archive_revision(db: Session, chapter: Chapter) -> ChapterArchiveRevi
 
 
 def _can_retry_archive(chapter: Chapter, latest: ChapterArchiveRevision | None, *, active_valid: bool, legacy_usable: bool | None = None) -> bool:
-    if chapter.status != "finalized":
+    if chapter.status != "finalized" or chapter.archive_status == "direct":
         return False
     if latest is None:
         return not (has_usable_legacy_memory(chapter) if legacy_usable is None else legacy_usable)
@@ -1534,12 +1534,16 @@ def _latest_attempt_read(db: Session, chapter: Chapter, revision: ChapterArchive
 
 
 def _unusable_archive_status(chapter: Chapter, latest: ChapterArchiveRevision | None) -> str:
+    if chapter.archive_status == "direct":
+        return "direct"
     if chapter.archive_status == "complete" or (latest is not None and latest.status == "complete"):
         return latest.status if latest is not None and latest.status != "complete" else "stale"
     return "stale" if chapter.archive_status == "legacy" else chapter.archive_status
 
 
 def archive_read_model(db: Session, chapter: Chapter) -> dict[str, Any]:
+    if chapter.archive_status == "direct" and chapter.status == "finalized":
+        return {"status": "direct", "schema": "none", "can_retry": False}
     active = active_archive_revision(db, chapter)
     latest = db.scalars(
         select(ChapterArchiveRevision)

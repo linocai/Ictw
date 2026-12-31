@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 import json
 
 from app.db import get_db
+from app.llm.factory import resolve_reader_binding
 from app.models import (
     AgentModelBinding, AgentPersona, Book, BookAgentModelBinding, BookAgentPersona,
     Chapter, ChapterArchiveRevision, Character, CharacterEvent, LLMProfile, SearchDocument,
@@ -20,7 +21,7 @@ from app.schemas.settings import (
 )
 from app.schemas.search import SearchResponse
 from app.services.archive_v2 import active_archive_revision, archive_health_summaries
-from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, PROGRAM_PROTOCOLS
+from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, settings_program_protocol
 from app.services.write_ownership import cancel_local_writer_jobs, chapters_for_book, invalidate_writer_inputs
 from app.services.content_revisions import (
     bump_content_revision,
@@ -29,8 +30,8 @@ from app.services.content_revisions import (
     require_matching_revision,
 )
 from app.services.model_capabilities import (
-    effective_binding_settings, requires_bounded_non_thinking, resolve_capabilities,
-    sanitized_settings, sanitized_temperature, temperature_sendable,
+    effective_binding_settings, reader_binding_preferences, requires_bounded_non_thinking, resolve_capabilities,
+    sanitized_settings, sanitized_temperature, supports_reader_thinking, temperature_sendable,
 )
 from app.services.project_packages import (
     PROJECT_MEDIA_TYPE,
@@ -66,31 +67,39 @@ def _book_persona_response(
         "global_persona": global_value,
         "default_persona": DEFAULT_PERSONAS[role],
         "effective_persona": effective,
-        "program_protocol": PROGRAM_PROTOCOLS[role],
+        "program_protocol": settings_program_protocol(role),
         "updated_at": override.updated_at if override is not None else None,
         "content_revision": override.content_revision if override is not None else None,
     }
 
 
-def _binding_value(binding, profile: LLMProfile | None) -> dict[str, object]:
+def _binding_value(binding, profile: LLMProfile | None, *, effective_profile_id: bool = False) -> dict[str, object]:
     capabilities = resolve_capabilities(profile.model_name if profile else None, profile.base_url if profile else None)
     thinking, effort = effective_binding_settings(binding, profile)
     if requires_bounded_non_thinking(binding.agent_role) and profile is not None and capabilities.thinking_can_disable:
         thinking, effort = False, None
+    reader_available = profile is not None and supports_reader_thinking(capabilities)
+    profile_id = binding.llm_profile_id
+    if effective_profile_id:
+        profile_id = profile.id if reader_available else None
     return {
-        "llm_profile_id": binding.llm_profile_id,
+        "llm_profile_id": profile_id,
         "thinking_enabled": binding.thinking_enabled,
         "reasoning_effort": binding.reasoning_effort,
         "temperature": binding.temperature,
         "effective_thinking_enabled": thinking,
         "effective_reasoning_effort": effort,
-        "effective_temperature": sanitized_temperature(binding.temperature, thinking, capabilities),
+        "effective_temperature": (
+            sanitized_temperature(binding.temperature, thinking, capabilities)
+            if binding.agent_role != "reader" or reader_available else None
+        ),
         "content_revision": getattr(binding, "content_revision", None),
     }
 
 
 def _book_binding_response(
     role: str,
+    book_id: str,
     override: BookAgentModelBinding | None,
     global_binding: AgentModelBinding | None,
     db: Session,
@@ -102,16 +111,20 @@ def _book_binding_response(
     override_profile = db.get(LLMProfile, override.llm_profile_id) if override and override.llm_profile_id else None
     effective = override if override is not None and override_profile is not None else global_binding
     effective_profile = override_profile if effective is override else global_profile
+    source = "book" if effective is override else ("global" if global_binding.llm_profile_id else "default")
+    if role == "reader":
+        _, global_profile, _ = resolve_reader_binding(db)
+        effective, effective_profile, source = resolve_reader_binding(db, book_id=book_id)
     capabilities = resolve_capabilities(
         effective_profile.model_name if effective_profile else None,
         effective_profile.base_url if effective_profile else None,
     )
     return {
         "agent_role": role,
-        "source": "book" if effective is override else ("global" if global_binding.llm_profile_id else "default"),
+        "source": source,
         "book_binding": _binding_value(override, override_profile) if override is not None else None,
         "global_binding": _binding_value(global_binding, global_profile),
-        "effective_binding": _binding_value(effective, effective_profile),
+        "effective_binding": _binding_value(effective, effective_profile, effective_profile_id=role == "reader"),
         "capabilities": capabilities.as_dict(),
         "content_revision": override.content_revision if override is not None else None,
     }
@@ -123,6 +136,17 @@ def _validated_book_binding_values(role: str, payload: BookAgentModelBindingPut,
         raise HTTPException(status_code=404, detail="profile not found")
     capabilities = resolve_capabilities(profile.model_name, profile.base_url)
     thinking, effort, temperature = payload.thinking_enabled, payload.reasoning_effort, payload.temperature
+    if role == "reader":
+        try:
+            effort, temperature = reader_binding_preferences(
+                thinking, effort, temperature, capabilities, selecting_profile=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "llm_profile_id": profile.id, "thinking_enabled": None,
+            "reasoning_effort": effort, "temperature": temperature,
+        }
     if requires_bounded_non_thinking(role):
         role_label = "Extractor" if role == "extractor" else "灵感创造师"
         if not capabilities.thinking_can_disable:
@@ -530,7 +554,7 @@ def list_book_model_bindings(book_id: str, db: Session = Depends(get_db)) -> lis
         for item in db.scalars(select(BookAgentModelBinding).where(BookAgentModelBinding.book_id == book_id)).all()
     }
     globals_by_role = {item.agent_role: item for item in db.scalars(select(AgentModelBinding)).all()}
-    return [_book_binding_response(role, overrides.get(role), globals_by_role.get(role), db) for role in AGENT_ROLES]
+    return [_book_binding_response(role, book_id, overrides.get(role), globals_by_role.get(role), db) for role in AGENT_ROLES]
 
 
 @router.get("/books/{book_id}/agent-model-bindings/{agent_role}", response_model=BookAgentModelBindingRead)
@@ -541,7 +565,7 @@ def get_book_model_binding(book_id: str, agent_role: str, db: Session = Depends(
     override = db.scalars(select(BookAgentModelBinding).where(
         BookAgentModelBinding.book_id == book_id, BookAgentModelBinding.agent_role == agent_role
     )).first()
-    return _book_binding_response(agent_role, override, db.get(AgentModelBinding, agent_role), db)
+    return _book_binding_response(agent_role, book_id, override, db.get(AgentModelBinding, agent_role), db)
 
 
 @router.put("/books/{book_id}/agent-model-bindings/{agent_role}", response_model=BookAgentModelBindingRead)
@@ -594,7 +618,7 @@ def put_book_model_binding(
         bump_content_revision(override)
     db.commit()
     db.refresh(override)
-    return _book_binding_response(agent_role, override, db.get(AgentModelBinding, agent_role), db)
+    return _book_binding_response(agent_role, book_id, override, db.get(AgentModelBinding, agent_role), db)
 
 
 @router.delete("/books/{book_id}/agent-model-bindings/{agent_role}", status_code=status.HTTP_204_NO_CONTENT)

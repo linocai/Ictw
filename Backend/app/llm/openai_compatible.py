@@ -8,7 +8,9 @@ from typing import Any
 
 import httpx
 
-from app.llm.base import LLMError, LLMStreamIncompleteError, safe_block_reason, safe_finish_reason, safe_upstream_reason
+from app.llm.base import (
+    LLMError, LLMStreamIncompleteError, safe_block_reason, safe_finish_reason, safe_upstream_reason, token_count,
+)
 
 
 NON_THINKING_TOP_P = 0.95
@@ -37,6 +39,7 @@ class OpenAICompatibleClient:
         self.last_usage: dict[str, Any] | None = None
 
     def complete(self, *, system: str, user: str, **kwargs: Any) -> str:
+        self.last_finish_reason = None
         self.last_usage = None
         payload = self._payload(system=system, user=user, stream=False, **kwargs)
         data = self._post(
@@ -50,6 +53,7 @@ class OpenAICompatibleClient:
         return _extract_content(data)
 
     def complete_json(self, *, system: str, user: str, schema: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        self.last_finish_reason = None
         self.last_usage = None
         schema_text = json.dumps(schema, ensure_ascii=False)
         system = f"{system}\n\n只返回合法 JSON object。JSON schema: {schema_text}"
@@ -242,11 +246,14 @@ class OpenAICompatibleClient:
         try:
             if hard_timeout:
                 async def request() -> httpx.Response:
-                    per_operation = httpx.Timeout(connect=15, read=timeout, write=30, pool=15)
+                    per_operation = httpx.Timeout(connect=15, read=timeout, write=timeout, pool=15)
                     async with httpx.AsyncClient(timeout=per_operation) as client:
                         return await client.post(url, headers=self._headers(), json=payload)
 
-                response = asyncio.run(asyncio.wait_for(request(), timeout=float(timeout)))
+                async def request_with_deadline() -> httpx.Response:
+                    return await asyncio.wait_for(request(), timeout=float(timeout))
+
+                response = asyncio.run(request_with_deadline())
             else:
                 response = httpx.post(url, headers=self._headers(), json=payload, timeout=timeout)
         except TimeoutError as exc:
@@ -267,17 +274,19 @@ class OpenAICompatibleClient:
 
 
 def _raise_embedded_error(data: dict[str, Any]) -> None:
-    if "error" not in data or data["error"] is None:
+    if data.get("error") is None and _safe_upstream_reason(data) != "context_length_exceeded":
         return
-    reason = _safe_upstream_reason(data["error"])
+    finish_reason, block_reason, reason = _provider_reasons(data)
     code = {
+        "context_length_exceeded": "llm_context_length_exceeded",
         "content_policy": "llm_content_blocked",
         "rate_limited": "llm_rate_limited",
         "upstream_unavailable": "llm_upstream_unavailable",
         "authentication": "llm_upstream_rejected",
         "invalid_request": "llm_upstream_rejected",
     }.get(reason, "llm_upstream_error")
-    raise LLMError("上游返回错误，当前输出未被采用", code=code,
+    message = "模型无法容纳完整输入" if code == "llm_context_length_exceeded" else "上游返回错误，当前输出未被采用"
+    raise LLMError(message, code=code, finish_reason=finish_reason, block_reason=block_reason,
                    retryable=reason in {"rate_limited", "upstream_unavailable"},
                    upstream_reason=reason)
 
@@ -330,13 +339,28 @@ def _extract_content(data: dict[str, Any]) -> str:
 
 def _extract_usage(data: dict[str, Any]) -> dict[str, Any] | None:
     usage = data.get("usage")
-    if not isinstance(usage, dict):
+    if not isinstance(usage, dict) or not usage:
+        usage = data.get("usageMetadata")
+    if not isinstance(usage, dict) or not usage:
         return None
-    return {
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "total_tokens": usage.get("total_tokens"),
+    counters = {
+        "prompt_tokens": token_count(usage.get("prompt_tokens", usage.get("promptTokenCount"))),
+        "completion_tokens": token_count(usage.get("completion_tokens", usage.get("candidatesTokenCount"))),
+        "total_tokens": token_count(usage.get("total_tokens", usage.get("totalTokenCount"))),
     }
+    cache_read = token_count(usage.get("prompt_cache_hit_tokens", usage.get("cachedContentTokenCount")))
+    details = usage.get("prompt_tokens_details")
+    if cache_read is None and isinstance(details, dict):
+        cache_read = token_count(details.get("cached_tokens"))
+    cache_miss = token_count(usage.get("prompt_cache_miss_tokens"))
+    prompt_tokens = counters["prompt_tokens"]
+    if cache_read is not None and prompt_tokens is not None and cache_miss is None:
+        cache_miss = token_count(prompt_tokens - cache_read)
+    if cache_read is not None:
+        counters["cache_read_tokens"] = cache_read
+    if cache_miss is not None:
+        counters["cache_miss_tokens"] = cache_miss
+    return counters
 
 
 def _extract_finish_reason(data: dict[str, Any]) -> str | None:
@@ -373,20 +397,24 @@ def _http_error(
     *,
     prefix: str = "LLM upstream request failed",
 ) -> LLMError:
-    retryable = status_code == 429 or status_code >= 500
-    if status_code == 429:
+    finish_reason, block_reason, upstream_reason = _safe_provider_reasons(body)
+    capacity_error = status_code == 413 or upstream_reason == "context_length_exceeded"
+    retryable = not capacity_error and (status_code == 429 or status_code >= 500)
+    if capacity_error:
+        code = "llm_context_length_exceeded"
+        upstream_reason = "context_length_exceeded"
+    elif status_code == 429:
         code = "llm_rate_limited"
     elif status_code >= 500:
         code = "llm_upstream_unavailable"
     else:
         code = "llm_upstream_rejected"
-    finish_reason, block_reason, upstream_reason = _safe_provider_reasons(body)
     return LLMError(
-        f"{prefix}: {status_code}",
+        "模型无法容纳完整输入" if capacity_error else f"{prefix}: {status_code}",
         code=code,
         retryable=retryable,
         status_code=status_code,
-        retry_after=headers.get("Retry-After") if headers is not None else None,
+        retry_after=headers.get("Retry-After") if headers is not None and not capacity_error else None,
         finish_reason=finish_reason,
         block_reason=block_reason,
         upstream_reason=upstream_reason,
@@ -403,13 +431,21 @@ def _safe_provider_reasons(body: bytes | None) -> tuple[str | None, str | None, 
         return None, None, None
     if not isinstance(data, dict):
         return None, None, None
+    return _provider_reasons(data)
+
+
+def _provider_reasons(data: dict[str, Any]) -> tuple[str | None, str | None, str | None]:
     finish_reason = _extract_finish_reason(data)
     feedback = data.get("promptFeedback") or data.get("prompt_feedback")
     block_reason = None
     if isinstance(feedback, dict):
         value = feedback.get("blockReason") or feedback.get("block_reason")
         block_reason = safe_block_reason(value)
-    upstream_reason = _safe_upstream_reason(data.get("error"))
+    embedded_reason = _safe_upstream_reason(data.get("error"))
+    direct_reason = _safe_upstream_reason(data)
+    upstream_reason = "context_length_exceeded" if "context_length_exceeded" in (embedded_reason, direct_reason) else (
+        embedded_reason or direct_reason
+    )
     return finish_reason, block_reason, upstream_reason
 
 
@@ -417,4 +453,8 @@ def _safe_upstream_reason(error: Any) -> str | None:
     """Map known provider machine codes only; never inspect ``error.message``."""
     if not isinstance(error, dict):
         return None
-    return safe_upstream_reason(error.get("code")) or safe_upstream_reason(error.get("type"))
+    code = safe_upstream_reason(error.get("code"))
+    error_type = safe_upstream_reason(error.get("type"))
+    if "context_length_exceeded" in (code, error_type):
+        return "context_length_exceeded"
+    return code or error_type

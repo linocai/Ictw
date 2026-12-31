@@ -29,7 +29,7 @@ from app.routers.chapter_responses import (
     _job_status_from_run,
     _visible_checker_result,
 )
-from app.schemas.chapter import ChapterRead, WriteJobStatus, WriteRequest
+from app.schemas.chapter import ChapterRead, WriteCancelRequest, WriteJobStatus, WriteRequest
 from app.services.content_revisions import bump_content_revision
 from app.services.context import (
     CharacterPreflightError,
@@ -38,6 +38,8 @@ from app.services.context import (
 )
 from app.services.personas import get_persona
 from app.services.write_jobs import (
+    TERMINAL_PHASES,
+    VISIBLE_DRAFT_PROTOCOL,
     WriteJob,
     WriteJobConflict,
     _apply_job_phase,
@@ -248,7 +250,8 @@ def chapter_job(chapter_id: str, db: Session = Depends(get_db)) -> WriteJobStatu
         # treating the stale row as its outcome.
         draft = live_job.checker_snapshot.get("draft", {}) if isinstance(live_job.checker_snapshot, dict) else {}
         checker_target = (
-            "visible_draft" if live_job.kind == "check" and draft.get("source") == "chapter"
+            "visible_draft" if (live_job.kind == "check" or live_job.protocol_version == VISIBLE_DRAFT_PROTOCOL)
+            and draft.get("source") == "chapter"
             else "generated_candidate" if live_job.kind == "check" and draft.get("source") == "candidate"
             else None
         )
@@ -265,8 +268,17 @@ def chapter_job(chapter_id: str, db: Session = Depends(get_db)) -> WriteJobStatu
 
 
 @router.post("/chapters/{chapter_id}/write/cancel", response_model=ChapterRead)
-def cancel_write(chapter_id: str, db: Session = Depends(get_db)) -> ChapterRead:
+def cancel_write(
+    chapter_id: str, db: Session = Depends(get_db), payload: WriteCancelRequest | None = None,
+) -> ChapterRead:
     job = write_registry.get_live(chapter_id)
+    if payload is not None and (job is None or job.job_id != payload.job_id):
+        chapter = db.get(Chapter, chapter_id)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        return _chapter_read(chapter)
+    if job is not None and job.protocol_version == VISIBLE_DRAFT_PROTOCOL:
+        return _cancel_visible_job(chapter_id, db, job)
     job_id = job.job_id if job is not None else ""
     kind = job.kind if job is not None else ""
     generation = job.chapter_write_generation if job is not None else None
@@ -320,4 +332,28 @@ def cancel_write(chapter_id: str, db: Session = Depends(get_db)) -> ChapterRead:
         _apply_job_phase(db, job_id, "cancelled")
     db.commit()
     db.refresh(chapter)
+    return _chapter_read(chapter)
+
+
+def _cancel_visible_job(chapter_id: str, db: Session, job: WriteJob) -> ChapterRead:
+    # Use the same SQLite/registry order as admission. A delayed request can
+    # affect only this job's durable row and never an intervening owner.
+    _begin_short_write_cas(db)
+    chapter = db.get(Chapter, chapter_id)
+    if chapter is None:
+        raise HTTPException(status_code=404, detail="chapter not found")
+    run = db.get(JobRun, job.job_id)
+
+    def persist() -> bool:
+        if run is None or run.phase in TERMINAL_PHASES:
+            return False
+        if job.kind == "write" and chapter.write_generation == job.chapter_write_generation and chapter.status == "writing":
+            chapter.status = "draft_ready" if chapter.draft_text.strip() else "draft"
+            bump_content_revision(chapter)
+        _apply_job_phase(db, job.job_id, "cancelled", error_code="job_cancelled", error_message="任务已取消")
+        db.commit()
+        return True
+
+    if write_registry.finish_if_current(job, persist, phase="cancelled"):
+        job.cancel_event.set()
     return _chapter_read(chapter)

@@ -19,6 +19,7 @@ final class AgentSettingsStore: ObservableObject {
 
     private let session: AppSession
     let sync: ClientSyncStore
+    private static let legacyRoles: Set<String> = ["memory_selector", "extractor", "reviser"]
 
     init(session: AppSession, sync: ClientSyncStore = ClientSyncStore()) {
         self.session = session
@@ -29,9 +30,11 @@ final class AgentSettingsStore: ObservableObject {
         isLoading = true
         defer { isLoading = false }
         do {
-            personas = try await session.api.request("/agent-personas")
+            let allPersonas: [AgentPersona] = try await session.api.request("/agent-personas")
+            personas = allPersonas.filter { !Self.legacyRoles.contains($0.agentRole) }
             profiles = try await session.api.request("/llm_profiles")
-            bindings = try await session.api.request("/agent-model-bindings")
+            let allBindings: [AgentBinding] = try await session.api.request("/agent-model-bindings")
+            bindings = allBindings.filter { !Self.legacyRoles.contains($0.agentRole) }
             sync.markOnline()
         } catch {
             if case APIError.transport = error { sync.markOffline() }
@@ -56,7 +59,7 @@ final class AgentSettingsStore: ObservableObject {
             guard personaReadID == readID, session.bookContextID == bookContext, BookPersonaResponsePolicy.accepts(
                 responseBookID: bookID, activeBookID: session.currentBook?.id, targetBookID: bookPersonasBookID
             ) else { return false }
-            bookPersonas = values
+            bookPersonas = values.filter { !Self.legacyRoles.contains($0.agentRole) }
             bookPersonasBookID = bookID
             sync.markOnline()
             return true
@@ -152,7 +155,7 @@ final class AgentSettingsStore: ObservableObject {
         do {
             let values: [BookAgentModelBinding] = try await session.api.request("/books/\(bookID)/agent-model-bindings")
             guard modelReadID == readID, session.bookContextID == bookContext, session.currentBook?.id == bookID, bookModelBindingsBookID == bookID else { return false }
-            bookModelBindings = values
+            bookModelBindings = values.filter { !Self.legacyRoles.contains($0.agentRole) }
             sync.markOnline()
             return true
         } catch {
@@ -379,7 +382,7 @@ final class AgentSettingsStore: ObservableObject {
         guard let current = bindings.first(where: { $0.agentRole == role }) else { return }
         let payload = AgentBindingPayload(
             llmProfileId: current.llmProfileId,
-            thinkingEnabled: enabled,
+            thinkingEnabled: role == "reader" ? true : enabled,
             reasoningEffort: enabled == false ? nil : effort,
             temperature: enabled == true ? nil : current.temperature
         )

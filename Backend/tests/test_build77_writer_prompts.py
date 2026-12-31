@@ -47,11 +47,13 @@ def test_actual_write_keeps_free_bible_and_one_plot_contract(
     assert writer["system"].startswith((custom_persona or COMPACT_WRITER_PERSONA) + "\n\n")
     assert BIBLE_FOCUS_PERSONAS["writer"] not in writer["system"]
     combined = writer["system"] + writer["user"]
-    assert combined.count("Bible 中情节分点的排列顺序") == 1
+    assert combined.count("沿情节分点的排列顺序叙述") == 1
     assert combined.count("在作者指定的落点收束") == 1
-    assert "不得自行改成时间顺序" in writer["system"]
+    assert "明确安排的倒叙、插叙照其要求写" in writer["system"]
     assert "不要求固定格式" in writer["system"]
-    assert "篇幅不足也不能成为越界的理由" in writer["system"]
+    assert "沿当前情节横向充分展开" in writer["system"]
+    assert "避免越界或重复推进" in writer["system"]
+    assert "姓名豁免只允许提及" in writer["system"]
     assert "# 最终执行契约" not in writer["user"]
     assert "至少 4000 个去空白字符" in writer["user"]
     assert f"标题：雨停\n\n{bible}\n\n# 输出要求" in writer["user"]

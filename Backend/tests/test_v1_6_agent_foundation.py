@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.agents.checker import CHECKER_SCHEMA, CheckerAgent
+from app.agents.checker import CHECKER_SCHEMA, CHECKER_V3_PROTOCOL, CheckerAgent
 from app.agents.memory_selector import MemorySelectorAgent
 from app.agents.writer import WriterAgent
 from app.db import Base, make_engine
@@ -68,7 +68,8 @@ def test_settings_exposes_active_roles_and_protects_protocol(client: TestClient,
     for item in personas:
         assert item["editable_persona"] == item["system_prompt"]
         assert item["default_persona"] == DEFAULT_PERSONAS[item["agent_role"]]
-        assert item["program_protocol"] == PROGRAM_PROTOCOLS[item["agent_role"]]
+        protocol = CHECKER_V3_PROTOCOL if item["agent_role"] == "checker" else PROGRAM_PROTOCOLS[item["agent_role"]]
+        assert item["program_protocol"] == protocol
 
     changed = client.patch(
         "/api/v1/agent-personas/writer",

@@ -15,7 +15,7 @@ struct V2IOSSettingsView: View {
     @State private var savingConnection = false
     @State private var showingConnectionDiscardConfirmation = false
     @State private var showingProjectPackage = false
-    private let roles = ["memory_selector", "writer", "checker", "extractor", "inspiration_creator"]
+    private let roles = ["reader", "writer", "checker", "inspiration_creator"]
 
     var body: some View {
         NavigationStack {
@@ -105,7 +105,7 @@ struct V2IOSSettingsView: View {
 
     private func bindingLabel(_ role: String) -> String {
         guard let binding = agents.bindings.first(where: { $0.agentRole == role }),
-              let id = binding.llmProfileId,
+              let id = binding.effectiveLLMProfileId,
               let profile = agents.profiles.first(where: { $0.id == id }) else { return "未绑定" }
         return profile.name
     }
@@ -147,7 +147,7 @@ struct V2IOSBookSettingsView: View {
     @StateObject private var leaveCoordinator = V2IOSCharacterSheetLeaveCoordinator()
     @State private var role: String?
     @State private var showingGlobal = false
-    private let roles = ["memory_selector", "writer", "checker", "extractor", "inspiration_creator"]
+    private let roles = ["reader", "writer", "checker", "inspiration_creator"]
 
     var body: some View {
         NavigationStack {
@@ -178,7 +178,7 @@ struct V2IOSBookSettingsView: View {
                 } header: {
                     Text("本书模型")
                 } footer: {
-                    Text("本书覆盖是一整份模型配置；缺省即完整跟随全局。整理记忆与找方向始终由服务端以有界非思考方式运行。")
+                    Text("本书模型默认跟随全局，也可为各角色保存独立配置。")
                 }
                 Section {
                     Button("全局模型与人格") { showingGlobal = true }
@@ -225,6 +225,7 @@ private struct V2IOSGlobalAgentRoleView: View {
     @State private var text = ""
     @State private var savedText = ""
     @State private var saving = false
+    @State private var savingReaderEffort = false
     @State private var initialized = false
     @State private var loaded = false
     @State private var showingDiscardConfirmation = false
@@ -232,22 +233,51 @@ private struct V2IOSGlobalAgentRoleView: View {
     // Read the binding straight from the store. A @State mirror seeded in
     // onAppear would make `.onChange` fire on first layout and PATCH the
     // binding the user only came here to look at.
+    private var binding: AgentBinding? { agents.bindings.first { $0.agentRole == role } }
+
     private var profileID: Binding<String> {
         Binding(
-            get: { agents.bindings.first(where: { $0.agentRole == role })?.llmProfileId ?? "" },
+            get: { binding?.llmProfileId ?? "" },
             set: { value in Task { await agents.bind(role: role, profileId: value.isEmpty ? nil : value) } }
         )
+    }
+
+    private var readerEffort: Binding<String> {
+        Binding(get: { binding?.reasoningEffort ?? "" }, set: { value in
+            guard !savingReaderEffort else { return }
+            savingReaderEffort = true
+            Task {
+                await agents.configureThinking(role: role, enabled: true, effort: value.isEmpty ? nil : value)
+                savingReaderEffort = false
+            }
+        })
     }
 
     var body: some View {
         Form {
             Section("模型") {
                 Picker("绑定模型", selection: profileID) {
-                    Text("未绑定").tag("")
+                    Text(role == "reader" ? "自动选择" : "未绑定").tag("")
                     ForEach(agents.profiles) { Text($0.name).tag($0.id) }
                 }
-                .disabled(agents.qualityPrioritySavingRoles.contains(role))
-                if ["extractor", "inspiration_creator"].contains(role) {
+                .disabled(agents.qualityPrioritySavingRoles.contains(role) || savingReaderEffort)
+                if role == "reader", let binding {
+                    if let id = binding.effectiveLLMProfileId, let profile = agents.profiles.first(where: { $0.id == id }) {
+                        LabeledContent("实际模型", value: "\(profile.name) · \(profile.modelName)")
+                        Text(binding.reasoningStateLabel).font(.footnote).foregroundStyle(.secondary)
+                        if !binding.capabilities.reasoningEffortLevels.isEmpty {
+                            Picker("思考强度", selection: readerEffort) {
+                                Text("最高可用档").tag("")
+                                ForEach(binding.capabilities.reasoningEffortLevels, id: \.self) { Text($0).tag($0) }
+                            }
+                            .disabled(savingReaderEffort || !agents.sync.networkActionsAvailable)
+                        }
+                    } else {
+                        Text("请选择支持深度思考的模型。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if role == "inspiration_creator" {
                     LabeledContent("深度思考", value: "不可用")
                 }
                 if QualityPriorityPreset.supports(role: role) {
@@ -461,21 +491,28 @@ private struct V2IOSBookModelEditor: View {
                 Section("实际生效") {
                     LabeledContent("来源", value: row?.source == "book" ? "本书覆盖" : "跟随全局")
                     LabeledContent("模型", value: selectedProfileName)
-                    LabeledContent("深度思考", value: row?.effectiveBinding?.effectiveThinkingEnabled.map { $0 ? "开启" : "关闭" } ?? "模型默认")
+                    if let thinking = row?.effectiveBinding?.effectiveThinkingEnabled {
+                        LabeledContent("深度思考", value: thinking ? "开启" : "关闭")
+                    }
+                    if let effort = row?.effectiveBinding?.effectiveReasoningEffort {
+                        LabeledContent("思考强度", value: effort)
+                    }
                 }
                 Section("本书覆盖") {
                     Picker("模型", selection: selectedProfile) {
                         Text("请选择模型").tag("")
                         ForEach(agents.profiles) { profile in Text("\(profile.name) · \(profile.modelName)").tag(profile.id) }
                     }
-                    Toggle("深度思考", isOn: thinking).disabled(!draft.thinkingAdjustable)
+                    if role != "reader" {
+                        Toggle("深度思考", isOn: thinking).disabled(!draft.thinkingAdjustable)
+                    }
                     if let explanation = draft.thinkingExplanation { Text(explanation).font(.footnote).foregroundStyle(.secondary) }
                     if QualityPriorityPreset.supports(role: role) {
                         V2QualityPriorityControl(preset: draft.qualityPriority) { draft.applyQualityPriority() }
                     }
                     if !draft.effortLevels.isEmpty {
                         Picker("思考强度", selection: $draft.effort) {
-                            Text("模型默认").tag("")
+                            Text(role == "reader" ? "最高可用档" : "模型默认").tag("")
                             ForEach(draft.effortLevels, id: \.self) { Text($0).tag($0) }
                         }.disabled(!draft.effortAdjustable)
                     }
@@ -911,10 +948,9 @@ private struct V2IOSChoiceRow<Value: Identifiable & Hashable, Label: View>: View
 
 func roleName(_ role: String) -> String {
     switch role {
-    case "memory_selector": "记忆选择"
+    case "reader": "Reader · 前文阅读"
     case "writer": "写作"
     case "checker": "复查"
-    case "extractor": "整理记忆"
     case "inspiration_creator": "找方向"
     default: role
     }

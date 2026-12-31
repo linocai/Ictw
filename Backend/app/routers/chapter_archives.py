@@ -45,6 +45,14 @@ router = APIRouter()
 _ACCEPT_BLOCKING_VIOLATIONS = {"empty_body", "unselected_character", "ambiguous_character"}
 
 
+def _require_legacy_archive_eligible(chapter: Chapter) -> None:
+    if chapter.archive_status == "direct":
+        raise HTTPException(status_code=409, detail={
+            "code": "archive_not_applicable",
+            "message": "章节已直接定稿，无需整理旧版记忆",
+        })
+
+
 def get_lazy_extractor_resolver(request: Request) -> Callable[[Session, str], object]:
     """Resolve Extractor only after an accepted chapter is committed.
 
@@ -337,6 +345,7 @@ def _accept_chapter_after_reservation(
     require_matching_revision(
         chapter, if_match, resource_type="chapter", resource_id=chapter.id, db=db
     )
+    _require_legacy_archive_eligible(chapter)
     if not chapter.draft_text.strip():
         raise HTTPException(status_code=409, detail="chapter has no draft text")
     from app.services.production_context import freeze_manual_checker_input, is_frozen_input_current
@@ -523,6 +532,7 @@ def retry_chapter_archive(
     chapter = db.get(Chapter, chapter_id)
     if chapter is None:
         raise HTTPException(status_code=404, detail="chapter not found")
+    _require_legacy_archive_eligible(chapter)
     if chapter.status != "finalized":
         require_matching_revision(chapter, if_match, resource_type="chapter", resource_id=chapter.id, db=db)
         raise HTTPException(

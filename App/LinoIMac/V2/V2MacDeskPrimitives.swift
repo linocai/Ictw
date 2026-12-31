@@ -192,10 +192,9 @@ extension V2DeskTone {
 extension String {
     var v2AgentLabel: String {
         switch self {
-        case "memory_selector": return "记忆选择"
+        case "reader": return "Reader · 前文阅读"
         case "writer": return "写作"
         case "checker": return "检查"
-        case "extractor": return "整理记忆"
         case "inspiration_creator": return "找方向"
         default: return self
         }

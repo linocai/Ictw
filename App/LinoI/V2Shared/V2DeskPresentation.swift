@@ -21,12 +21,14 @@ enum V2BibleWritingHint {
 enum V2DeskChapterFace: String, CaseIterable, Equatable, Sendable {
     case intent
     case manuscript
+    case background
     case evidence
 
     var title: String {
         switch self {
         case .intent: "本章意图"
         case .manuscript: "正文"
+        case .background: "本章背景"
         case .evidence: "证据"
         }
     }
@@ -83,7 +85,7 @@ enum V2DeskPrimaryAction: Equatable, Sendable {
     case generate
     case cancelGeneration
     case rerunChecker
-    case retryGeneratedCandidateChecker
+    case openReaderBackground
     case accept
     case acceptWithWarning
     /// This is a deliberate creation command at the end of the book. Reading
@@ -91,7 +93,6 @@ enum V2DeskPrimaryAction: Equatable, Sendable {
     /// reuse a creation action.
     case startNewChapter
     case retryGeneration
-    case retryArchive
     case refreshTaskStatus
     case openSettings
     case none
@@ -101,12 +102,11 @@ enum V2DeskPrimaryAction: Equatable, Sendable {
         case .generate: "生成这一章"
         case .cancelGeneration: "取消任务"
         case .rerunChecker: "重新复查"
-        case .retryGeneratedCandidateChecker: "重试检查生成稿"
+        case .openReaderBackground: "查看本章背景"
         case .accept: "接受这一章"
         case .acceptWithWarning: "仍然接受"
         case .startNewChapter: "开始新一章"
         case .retryGeneration: "重试"
-        case .retryArchive: "重试整理"
         case .refreshTaskStatus: "刷新任务状态"
         case .openSettings: "去设置"
         case .none: ""
@@ -369,10 +369,10 @@ private enum V2DeskCascadeSentence {
     static func make(affected: [RewriteImpactChapter], previewUnavailable: Bool) -> String? {
         if !affected.isEmpty {
             let numbers = affected.sorted { $0.index < $1.index }.map { String($0.index) }.joined(separator: "、")
-            return "第 \(numbers) 章的记忆会被标为不再可靠，需要重新整理。"
+            return "第 \(numbers) 章的旧归档资料会标为失效。"
         }
         if previewUnavailable {
-            return "没能取到影响范围；这一章之后的章节记忆可能不再可靠。"
+            return "没能取到影响范围；这一章之后的旧归档资料可能失效。"
         }
         return nil
     }
@@ -392,10 +392,10 @@ enum V2DeskRewriteConfirmation {
     ) -> String {
         var sentences: [String] = []
         if isAccepted {
-            sentences.append("这一章会回到可编辑状态，本章已整理的记忆立即作废。")
+            sentences.append("这一章会回到可编辑状态，本章已有的旧归档资料会失效。")
         }
         sentences.append("本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。")
-        sentences.append("新正文要先通过确定性校验与 Bible 检查才会替换当前正文；失败时当前正文原样保留。")
+        sentences.append("新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。")
         if let cascade = V2DeskCascadeSentence.make(affected: affected, previewUnavailable: previewUnavailable) {
             sentences.append(cascade)
         }
@@ -413,7 +413,7 @@ enum V2DeskReopenConfirmation {
     static let title = "重新编辑这一章？"
 
     static func message(affected: [RewriteImpactChapter], previewUnavailable: Bool) -> String {
-        var sentences = ["正文与本章意图会保留，这一章回到可编辑状态，本章已整理的记忆立即作废。"]
+        var sentences = ["正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。"]
         if let cascade = V2DeskCascadeSentence.make(affected: affected, previewUnavailable: previewUnavailable) {
             sentences.append(cascade)
         }
@@ -426,7 +426,7 @@ enum V2DeskReopenConfirmation {
 /// there is no partial-loss variant left to describe.
 enum V2DeskDeleteConfirmation {
     static let title = "删除这一章？"
-    static let message = "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已经整理好的记忆，都会一起删除。此操作无法撤销。"
+    static let message = "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。"
 }
 
 /// A deliberately narrow, read-only bridge. Platform views assemble it from
@@ -448,11 +448,9 @@ struct V2DeskEditorSource {
     /// rules. It enables one explicitly confirmed accept, never a default
     /// bypass or a character-attribution override.
     let preflightAcceptanceMessage: String?
-    let canRetryGeneratedCandidateChecker: Bool
-    /// The structured Checker result says whether a hidden check was
-    /// unavailable. Codes remain a compatibility fallback for older records.
-    let generatedCandidateCheckerUnavailable: Bool
     let checkerTarget: String?
+    let taskKind: String?
+    let canCancelJob: Bool
     /// Computed by each platform from its own `workspace.chapters` via
     /// `V2DeskChapterPosition.isLastChapter` — never derived in here.
     ///
@@ -474,9 +472,9 @@ struct V2DeskEditorSource {
         connectionInterrupted: Bool,
         taskMonitoringMessage: String? = nil,
         preflightAcceptanceMessage: String? = nil,
-        canRetryGeneratedCandidateChecker: Bool = false,
-        generatedCandidateCheckerUnavailable: Bool = false,
         checkerTarget: String? = nil,
+        taskKind: String? = nil,
+        canCancelJob: Bool = true,
         isLastChapterInBook: Bool
     ) {
         self.chapter = chapter
@@ -489,9 +487,9 @@ struct V2DeskEditorSource {
         self.connectionInterrupted = connectionInterrupted
         self.taskMonitoringMessage = taskMonitoringMessage
         self.preflightAcceptanceMessage = preflightAcceptanceMessage
-        self.canRetryGeneratedCandidateChecker = canRetryGeneratedCandidateChecker
-        self.generatedCandidateCheckerUnavailable = generatedCandidateCheckerUnavailable
         self.checkerTarget = checkerTarget
+        self.taskKind = taskKind
+        self.canCancelJob = canCancelJob
         self.isLastChapterInBook = isLastChapterInBook
     }
 }
@@ -555,8 +553,6 @@ enum V2DeskPresentation {
         let taskBanner = makeBanner(
             source: source,
             hasDraft: hasDraft,
-            isAccepted: isAccepted,
-            archive: archive,
             hasUnavailableCurrentChecker: hasUnavailableCurrentChecker
         )
         let chapterState = makeChapterState(
@@ -663,36 +659,32 @@ enum V2DeskPresentation {
         hasCurrentChecker: Bool,
         currentVerdict: V2DeskCheckerVerdict
     ) -> V2DeskPrimaryAction {
-        if source.writingPhase.isGenerating { return .cancelGeneration }
-        // Extraction and accept acknowledgement have no cancellation route.
-        // Keeping their primary action empty prevents a duplicate accept or a
-        // premature “start next chapter” while the server state is pending.
-        if source.writingPhase.isActive { return .none }
+        if source.writingPhase.isGenerating { return source.canCancelJob ? .cancelGeneration : .none }
+        if source.writingPhase.isActive || source.checkerRefreshing { return .none }
         if case .failed(let code, _, let stage) = source.writingPhase {
-            if stage == .bibleChecking && needsSettings(code) { return .openSettings }
-            if stage == .bibleChecking && source.checkerTarget == ChapterCheckerTarget.generatedCandidate {
-                if code == "write_running" { return .refreshTaskStatus }
-                if generatedCandidateNeedsFreshWrite(code) { return .retryGeneration }
+            if stage == .extraction { return isAccepted ? .startNewChapter : .refreshTaskStatus }
+            if code == "reader_background_required" || source.taskKind == "reader" && !needsSettings(code) {
+                return .openReaderBackground
             }
-            if source.canRetryGeneratedCandidateChecker { return .retryGeneratedCandidateChecker }
-            if source.checkerTarget == "visible_draft"
-                && (stage == .bibleChecking || code == "checker_start_unconfirmed") {
-                return .rerunChecker
-            }
+            if needsSettings(code) { return .openSettings }
+            if source.checkerTarget == "visible_draft",
+               stage == .bibleChecking || code == "checker_start_unconfirmed" { return .rerunChecker }
             if stage == nil { return .refreshTaskStatus }
-            if stage == .extraction {
-                return isAccepted ? .startNewChapter
-                    : (source.chapter?.archive?.canRetry == true ? .retryArchive : .refreshTaskStatus)
-            }
             if stage == .acceptance {
-                if needsSettings(code) { return .openSettings }
-                return code == "checker_override_required" ? .rerunChecker : .none
+                switch code {
+                case "checker_override_required": return .acceptWithWarning
+                case "checker_identity_check_required": return .rerunChecker
+                default: return .none
+                }
             }
-            return needsSettings(code) ? .openSettings : .retryGeneration
+            return .retryGeneration
         }
         if case .cancelled = source.writingPhase {
-            return source.writingPhase.currentStage == .bibleChecking && source.checkerTarget == "visible_draft"
-                ? .rerunChecker : .generate
+            if source.taskKind == "reader" { return .openReaderBackground }
+            if source.writingPhase.currentStage == .bibleChecking && source.checkerTarget == "visible_draft" {
+                return .rerunChecker
+            }
+            if !isAccepted { return .generate }
         }
         if isAccepted { return .startNewChapter }
         if source.checkerRefreshing { return .none }
@@ -730,8 +722,6 @@ enum V2DeskPresentation {
     private static func makeBanner(
         source: V2DeskEditorSource,
         hasDraft: Bool,
-        isAccepted: Bool,
-        archive: V2DeskArchiveState,
         hasUnavailableCurrentChecker: Bool
     ) -> V2DeskTaskBanner? {
         if source.connectionInterrupted {
@@ -748,14 +738,14 @@ enum V2DeskPresentation {
         if case .accepting = source.writingPhase {
             return V2DeskTaskBanner(kind: .accepting, tone: .accent, text: "正在确认接受正文", action: nil)
         }
-        if case .extracting = source.writingPhase {
-            return V2DeskTaskBanner(kind: .archiving, tone: .accent, text: "正在整理这一章的记忆", action: nil)
-        }
         if case .checking = source.writingPhase {
-            return V2DeskTaskBanner(kind: .checking, tone: .accent, text: "正在复查这一章", action: nil)
+            return V2DeskTaskBanner(kind: .checking, tone: .accent, text: "正在审阅当前正文", action: nil)
         }
         if source.writingPhase.isGenerating {
-            return V2DeskTaskBanner(kind: .writing, tone: .accent, text: "正在写这一章", action: .cancelGeneration)
+            return V2DeskTaskBanner(
+                kind: .writing, tone: .accent, text: source.writingPhase.label ?? "正在写这一章",
+                action: source.canCancelJob ? .cancelGeneration : nil
+            )
         }
         if source.checkerRefreshing {
             return V2DeskTaskBanner(kind: .checking, tone: .accent, text: "正在复查这一章", action: nil)
@@ -772,98 +762,51 @@ enum V2DeskPresentation {
         if case .cancelled = source.writingPhase {
             let visibleCheck = source.writingPhase.currentStage == .bibleChecking
                 && source.checkerTarget == "visible_draft"
+            let isReader = source.taskKind == "reader"
             return V2DeskTaskBanner(
-                kind: .cancelled,
-                tone: .neutral,
-                text: visibleCheck ? "已取消复查，正文没有变化" : "已取消，正文没有变化",
-                action: visibleCheck ? .rerunChecker : .generate
+                kind: .cancelled, tone: .neutral,
+                text: isReader ? "已取消背景刷新" : "已取消，当前正文已保留",
+                action: isReader ? .openReaderBackground : (visibleCheck ? .rerunChecker : .generate)
             )
         }
         if case .failed(let code, let message, let stage) = source.writingPhase {
+            if stage == .extraction { return nil }
+            if code == "reader_background_required" {
+                return V2DeskTaskBanner(kind: .checkerUnavailable, tone: .warning,
+                    text: "复查前请先刷新本章背景", action: .openReaderBackground, detail: message)
+            }
+            if needsSettings(code) {
+                return V2DeskTaskBanner(kind: .generationFailed, tone: .danger,
+                    text: "模型配置需要处理", action: .openSettings, detail: message)
+            }
+            if source.taskKind == "reader" {
+                return V2DeskTaskBanner(kind: .generationFailed, tone: .warning,
+                    text: "前文背景整理未完成", action: .openReaderBackground, detail: message)
+            }
             if stage == nil {
                 let knownStep = ["保存结果", "任务准备"].first { message.hasPrefix($0) }
-                return V2DeskTaskBanner(
-                    kind: .connectionInterrupted,
-                    tone: .warning,
+                return V2DeskTaskBanner(kind: .connectionInterrupted, tone: .warning,
                     text: knownStep.map { "\($0)未完成，结果尚待确认" }
                         ?? (code == "checker_start_unconfirmed" ? "复查是否启动尚未确认" : "任务中断，尚不清楚停在哪一步"),
-                    action: .refreshTaskStatus,
-                    detail: message
-                )
+                    action: .refreshTaskStatus, detail: message)
             }
             if stage == .acceptance {
                 let action: V2DeskPrimaryAction?
-                if needsSettings(code) {
-                    action = .openSettings
-                } else if code == "checker_override_required" {
-                    action = .rerunChecker
-                } else {
-                    action = nil
+                switch code {
+                case "checker_override_required": action = .acceptWithWarning
+                case "checker_identity_check_required": action = .rerunChecker
+                default: action = nil
                 }
-                return V2DeskTaskBanner(
-                    kind: .generationFailed,
-                    tone: .danger,
-                    text: "接受正文未完成，正文没有变化",
-                    action: action,
-                    detail: message
-                )
-            }
-            if stage == .bibleChecking && needsSettings(code) {
-                return V2DeskTaskBanner(kind: .generationFailed, tone: .danger, text: "模型配置需要处理", action: .openSettings, detail: message)
-            }
-            if stage == .bibleChecking && source.checkerTarget == ChapterCheckerTarget.generatedCandidate {
-                if code == "write_running" {
-                    return V2DeskTaskBanner(
-                        kind: .connectionInterrupted, tone: .warning,
-                        text: "已有任务正在进行，尚未重新检查生成稿",
-                        action: .refreshTaskStatus, detail: message
-                    )
-                }
-                if generatedCandidateNeedsFreshWrite(code) {
-                    return V2DeskTaskBanner(
-                        kind: .generationFailed, tone: .warning,
-                        text: "生成稿已不可用，请重新生成",
-                        action: .retryGeneration, detail: message
-                    )
-                }
-            }
-            if source.canRetryGeneratedCandidateChecker {
-                let isUnavailable = source.generatedCandidateCheckerUnavailable
-                    || LinoErrorPresenter.isCheckerUnavailable(code)
-                return V2DeskTaskBanner(
-                    kind: .generationFailed, tone: .warning,
-                    text: isUnavailable
-                        ? "检查未能完成，生成稿已保留，当前正文未变"
-                        : "生成稿没有通过检查，正文没有变化",
-                    action: .retryGeneratedCandidateChecker, detail: message
-                )
+                return V2DeskTaskBanner(kind: .generationFailed, tone: .danger,
+                    text: "接受正文未完成", action: action, detail: message)
             }
             if stage == .bibleChecking && source.checkerTarget == "visible_draft" {
-                let isUnavailable = LinoErrorPresenter.isCheckerUnavailable(code)
-                return V2DeskTaskBanner(
-                    kind: isUnavailable ? .checkerUnavailable : .generationFailed,
-                    tone: .warning,
-                    text: isUnavailable ? "检查未能完成，正文已保留" : "复查发现需要处理的问题，正文已保留",
-                    action: .rerunChecker,
-                    detail: message
-                )
+                return V2DeskTaskBanner(kind: .checkerUnavailable, tone: .warning,
+                    text: "审稿未形成结论，当前正文已保留", action: .rerunChecker, detail: message)
             }
-            if stage == .extraction || isAccepted {
-                return V2DeskTaskBanner(kind: .archiveFailed, tone: .warning,
-                    text: "记忆没能整理，这一章仍然是完成的",
-                    action: source.chapter?.archive?.canRetry == true ? .retryArchive : .refreshTaskStatus,
-                    detail: message)
-            }
-            if needsSettings(code) {
-                return V2DeskTaskBanner(kind: .generationFailed, tone: .danger, text: "模型配置需要处理", action: .openSettings, detail: message)
-            }
-            return V2DeskTaskBanner(
-                kind: .generationFailed,
-                tone: .danger,
-                text: (stage == .bibleChecking ? "正文检查未通过" : "\(stage?.label ?? "任务")未完成") + (hasDraft ? "，正文没有变化" : ""),
-                action: .retryGeneration,
-                detail: message
-            )
+            return V2DeskTaskBanner(kind: .generationFailed, tone: .danger,
+                text: "\(stage?.label ?? "任务")未完成" + (hasDraft ? "，当前正文已保留" : ""),
+                action: .retryGeneration, detail: message)
         }
         if hasUnavailableCurrentChecker {
             let detail = source.checkerResult.map { LinoErrorPresenter.present(checkerUnavailable: $0).message }
@@ -875,46 +818,15 @@ enum V2DeskPresentation {
                 detail: detail
             )
         }
-        if isAccepted {
-            switch archive {
-            case .pending:
-                return V2DeskTaskBanner(kind: .archiving, tone: .accent, text: "正在整理这一章的记忆", action: nil)
-            case .attention:
-                return V2DeskTaskBanner(kind: .archiveFailed, tone: .warning,
-                    text: "记忆需要重新整理，这一章仍然是完成的",
-                    action: source.chapter?.archive?.canRetry == true ? .retryArchive : .refreshTaskStatus,
-                    detail: archiveFailureDetail(source.chapter?.archive))
-            case .usableWithAttention(_, _, let detail):
-                return V2DeskTaskBanner(kind: .archiveFailed, tone: .warning,
-                    text: "记忆可用，仍有待整理项",
-                    action: source.chapter?.archive?.canRetry == true ? .retryArchive : .refreshTaskStatus,
-                    detail: archiveFailureDetail(source.chapter?.archive, fallback: detail))
-            default:
-                return nil
-            }
+        if source.checkerAppliesToVisibleDraft,
+           let result = source.checkerResult,
+           ["suspect", "violation"].contains(result.displayVerdict) {
+            return V2DeskTaskBanner(
+                kind: .checkerUnavailable, tone: .warning, text: "审稿发现需要处理的问题",
+                action: .rerunChecker, detail: result.issues?.first?.reason
+            )
         }
         return nil
-    }
-
-    private static func archiveFailureDetail(_ archive: ChapterArchive?, fallback: String? = nil) -> String? {
-        guard let archive else { return fallback }
-        // The current archive projection may describe a newer attempt than a
-        // cached latest_attempt preview; keep the current public reason first.
-        let reason = archive.errorMessage ?? archive.latestAttempt?.errorMessage ?? fallback ?? "具体原因尚未确定"
-        let jobID = archive.latestAttempt?.jobId
-        let revisionID = archive.latestAttempt?.revisionId ?? archive.revisionId
-        let sourceID = jobID ?? revisionID
-        let identifier = sourceID.flatMap { id -> String? in
-            guard !id.isEmpty, id.count <= 128,
-                  id.unicodeScalars.allSatisfy({
-                      CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0)
-                  }) else { return nil }
-            return id
-        }
-        let action = archive.canRetry ? "可在本章重试归档，无需再次检查 Bible" : "请先刷新归档状态，确认可重试后再操作"
-        let location = identifier.map { "\(jobID == nil ? "归档记录编号" : "服务端任务编号")：\($0)" }
-            ?? "未取得服务端记录编号"
-        return "整理记忆：\(reason)\n正文状态：正文已接受，仅记忆整理未完成。\n下一步：\(action)。\n\(location)"
     }
 
     private static func makeChapterState(
@@ -949,14 +861,6 @@ enum V2DeskPresentation {
         LinoErrorPresenter.requiresModelSettings(code)
     }
 
-    private static func generatedCandidateNeedsFreshWrite(_ code: String?) -> Bool {
-        [
-            "checker_retry_input_changed",
-            "checker_retry_not_available",
-            "checker_source_not_found",
-            "checker_retry_unavailable",
-        ].contains(code)
-    }
 
     private static func isUnsaved(_ state: ChapterSaveState) -> Bool {
         switch state {

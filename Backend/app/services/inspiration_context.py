@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import Chapter, Character, CharacterEvent
 from app.services.archive_v2 import active_archive_revision
@@ -164,6 +164,7 @@ def _history_sources(db: Session, chapter: Chapter) -> list[InspirationHistorySo
     prior = list(
         db.scalars(
             select(Chapter)
+            .options(selectinload(Chapter.character_links))
             .where(
                 Chapter.book_id == chapter.book_id,
                 Chapter.index < chapter.index,
@@ -175,6 +176,19 @@ def _history_sources(db: Session, chapter: Chapter) -> list[InspirationHistorySo
     sources: list[InspirationHistorySource] = []
     legacy_chapters: list[Chapter] = []
     for item in prior:
+        if item.archive_status == "direct":
+            # Inspiration is explicitly requested, with the existing bounded
+            # source budget. Reserve room for at least two distinct chapters.
+            excerpt = truncate_to_nonspace(
+                item.draft_text.strip(), INSPIRATION_HISTORY_BUDGET_CHARS // INSPIRATION_CONTINUATION_MIN_CHAPTERS
+            )
+            if excerpt:
+                sources.append(InspirationHistorySource(
+                    id=f"direct:{item.id}", text=f"第 {item.index} 章定稿开头节选：{excerpt}",
+                    chapter_index=item.index,
+                    character_ids=frozenset(link.character_id for link in item.character_links),
+                ))
+            continue
         revision = active_archive_revision(db, item)
         if revision is not None:
             if revision.summary.strip():

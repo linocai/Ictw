@@ -16,7 +16,7 @@ from app.llm.base import LLMError
 from app.llm.factory import get_inspiration_creator_client
 from app.models import Book, Chapter, ChapterArchiveRevision, ChapterCharacter, Character
 from app.models.entities import utc_now
-from app.routers import chapter_archives, chapter_checks, chapter_writing
+from app.routers import accept_v3, chapter_archives, chapter_checks, chapter_writing, writing_v3
 from app.routers.chapter_operations import _begin_short_write_cas
 from app.routers.chapter_responses import _chapter_read
 from app.schemas.chapter import (
@@ -501,6 +501,8 @@ def import_chapter(
 router.include_router(chapter_writing.router)
 router.include_router(chapter_checks.router)
 router.include_router(chapter_archives.router)
+router.include_router(accept_v3.router)
+router.include_router(writing_v3.router)
 
 
 @router.get("/chapters/{chapter_id}/rewrite-preview", response_model=RewriteImpactPreview)

@@ -82,6 +82,7 @@ struct V2IOSChapterReaderView: View {
     @EnvironmentObject private var sync: ClientSyncStore
     @State private var isMoving = false
     @State private var showingSettings = false
+    @State private var showingBackground = false
     let summary: ChapterSummary
     let resolvedChapter: Chapter
     @ObservedObject var actions: V2IOSChapterActionCoordinator
@@ -101,9 +102,13 @@ struct V2IOSChapterReaderView: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Text("第 \(chapter.index) 章")
-                        .font(V2DeskType.control(12, weight: .medium))
-                        .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
+                    HStack {
+                        Text("第 \(chapter.index) 章")
+                            .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
+                        Spacer()
+                        Button("本章背景") { showingBackground = true }
+                    }
+                    .font(V2DeskType.control(12, weight: .medium))
                     Text(displayTitle(chapter))
                         .font(V2DeskType.prose(28, weight: .semibold))
                     Text(chapter.draftText)
@@ -136,6 +141,23 @@ struct V2IOSChapterReaderView: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
+        .sheet(isPresented: $showingBackground) {
+            NavigationStack {
+                V2IOSReaderBackgroundFace(actions: actions, cancelRefresh: { performReaderAction(.cancelGeneration) })
+                    .navigationTitle("本章背景")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showingBackground = false }
+                        }
+                    }
+            }
+            .presentationDetents([.large])
+            .task(id: sync.networkActionsAvailable) {
+                guard sync.networkActionsAvailable, editor.currentChapter?.id == summary.id else { return }
+                await editor.loadReaderBackground()
+            }
+        }
     }
 
     private var chapter: Chapter {
@@ -158,9 +180,9 @@ struct V2IOSChapterReaderView: View {
                 connectionInterrupted: editor.pollingConnectionInterrupted,
                 taskMonitoringMessage: editor.taskMonitoringMessage,
                 preflightAcceptanceMessage: editor.preflightAcceptanceMessage,
-                canRetryGeneratedCandidateChecker: editor.candidateCheckerRetrySourceJobID != nil,
-                generatedCandidateCheckerUnavailable: editor.failedCandidateCheckerResult?.status == "unavailable",
                 checkerTarget: editor.checkerTarget,
+                taskKind: editor.taskKind,
+                canCancelJob: editor.canCancelJob,
                 isLastChapterInBook: V2DeskChapterPosition.isLastChapter(chapter.id, in: workspace.chapters)
             )
         ).commands
@@ -179,9 +201,9 @@ struct V2IOSChapterReaderView: View {
                 connectionInterrupted: editor.pollingConnectionInterrupted,
                 taskMonitoringMessage: editor.taskMonitoringMessage,
                 preflightAcceptanceMessage: editor.preflightAcceptanceMessage,
-                canRetryGeneratedCandidateChecker: editor.candidateCheckerRetrySourceJobID != nil,
-                generatedCandidateCheckerUnavailable: editor.failedCandidateCheckerResult?.status == "unavailable",
                 checkerTarget: editor.checkerTarget,
+                taskKind: editor.taskKind,
+                canCancelJob: editor.canCancelJob,
                 isLastChapterInBook: V2DeskChapterPosition.isLastChapter(chapter.id, in: workspace.chapters)
             )
         )
@@ -191,14 +213,14 @@ struct V2IOSChapterReaderView: View {
         switch action {
         case .rerunChecker:
             actions.run(editor: editor) { _ = await editor.rerunChecker() }
-        case .retryGeneratedCandidateChecker:
-            actions.run(editor: editor) { if let chapter = await editor.retryGeneratedCandidateChecker() { workspace.upsert(chapter) } }
-        case .retryArchive:
-            actions.run(editor: editor) { if let chapter = await editor.retryArchive() { workspace.upsert(chapter) } }
+        case .cancelGeneration:
+            actions.run(editor: editor) { if let chapter = await editor.cancelWriting() { workspace.upsert(chapter) } }
         case .refreshTaskStatus:
             actions.run(editor: editor) { if let chapter = await editor.refreshTaskStatus() { workspace.upsert(chapter) } }
         case .openSettings:
             showingSettings = true
+        case .openReaderBackground:
+            showingBackground = true
         default:
             break
         }
@@ -288,6 +310,7 @@ struct V2IOSChapterDeskView: View {
     @State private var inspirationDetent: PresentationDetent = V2IOSInspirationPresentation.compactDetent
     @State private var showingSettings = false
     @State private var showingAcceptWarning = false
+    @State private var acceptance: (draft: Chapter, overrideChecker: Bool, allowShortDraft: Bool, message: String)?
 
     let summary: ChapterSummary
     @ObservedObject var actions: V2IOSChapterActionCoordinator
@@ -311,8 +334,14 @@ struct V2IOSChapterDeskView: View {
                     V2IOSIntentFace(focusedField: $focusedField).tag(V2DeskChapterFace.intent)
                     V2IOSManuscriptFace(snapshot: snapshot, focusedField: $focusedField).tag(V2DeskChapterFace.manuscript)
                     V2IOSEvidenceFace(snapshot: snapshot, actions: actions).tag(V2DeskChapterFace.evidence)
+                    V2IOSReaderBackgroundFace(actions: actions).tag(V2DeskChapterFace.background)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .task(id: face) {
+                    if face == .background, sync.networkActionsAvailable, editor.currentChapter?.id == summary.id {
+                        await editor.loadReaderBackground()
+                    }
+                }
                 saveStatus
                 V2IOSActionDock(
                     primary: snapshot.primaryAction,
@@ -381,44 +410,19 @@ struct V2IOSChapterDeskView: View {
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
-        .confirmationDialog("这一章会被记为完成", isPresented: $showingAcceptWarning, titleVisibility: .visible) {
+        .confirmationDialog("这一章会被记为完成", isPresented: $showingAcceptWarning, titleVisibility: .visible, presenting: acceptance) { confirmation in
             Button("仍然接受", role: .destructive) {
-                guard editor.currentChapter?.id == summary.id else { return }
                 actions.run(editor: editor) {
-                    let shortConfirmation = editor.preflightAcceptanceMessage != nil
-                    if let chapter = await editor.accept(
-                        overrideChecker: !shortConfirmation,
-                        allowShortDraft: shortConfirmation
-                    ) { workspace.upsert(chapter) }
+                    guard editor.currentChapter == confirmation.draft else { return }
+                    if let chapter = await editor.accept(overrideChecker: confirmation.overrideChecker,
+                                                         allowShortDraft: confirmation.allowShortDraft) {
+                        workspace.upsert(chapter)
+                    }
                 }
             }
             Button("返回", role: .cancel) {}
-        } message: {
-            Text(editor.preflightAcceptanceMessage ?? "检查发现的问题不会再提醒你；正文和本章意图会保留，随后会单独整理记忆。")
-        }
-        .confirmationDialog(
-            "历史资料有待处理项",
-            isPresented: Binding(
-                get: { editor.pendingProductionContext != nil },
-                set: { if !$0 { editor.dismissProductionContextConfirmation() } }
-            ),
-            titleVisibility: .visible
-        ) {
-            if let recovery = editor.pendingProductionContext?.readiness.recommendedRecovery,
-               let target = workspace.chapters.first(where: { $0.id == recovery.chapterId }) {
-                Button("查看第 \(recovery.index) 章") {
-                    editor.dismissProductionContextConfirmation()
-                    workspace.replaceCurrentDestination(with: target)
-                    dismiss()
-                }
-            }
-            Button("知情继续", role: .destructive) {
-                guard let pending = editor.pendingProductionContext else { return }
-                actions.run(editor: editor) { if let chapter = await editor.confirmProductionContextAndContinue(pending) { workspace.upsert(chapter) } }
-            }
-            Button("返回", role: .cancel) { editor.dismissProductionContextConfirmation() }
-        } message: {
-            Text(productionContextMessage)
+        } message: { confirmation in
+            Text(confirmation.message)
         }
     }
 
@@ -434,21 +438,26 @@ struct V2IOSChapterDeskView: View {
             connectionInterrupted: editor.pollingConnectionInterrupted,
             taskMonitoringMessage: editor.taskMonitoringMessage,
             preflightAcceptanceMessage: editor.preflightAcceptanceMessage,
-            canRetryGeneratedCandidateChecker: editor.candidateCheckerRetrySourceJobID != nil,
-                generatedCandidateCheckerUnavailable: editor.failedCandidateCheckerResult?.status == "unavailable",
             checkerTarget: editor.checkerTarget,
+            taskKind: editor.taskKind,
+            canCancelJob: editor.canCancelJob,
             isLastChapterInBook: V2DeskChapterPosition.isLastChapter(editor.currentChapter?.id, in: workspace.chapters)
         )
     }
 
-    private var productionContextMessage: String {
-        guard let pending = editor.pendingProductionContext else { return "" }
-        let chapters = pending.readiness.limitations
-            .sorted { $0.index < $1.index }
-            .map { "第 \($0.index) 章：\($0.reason)" }
-            .joined(separator: "\n")
-        let action = pending.action.title
-        return "\(chapters)\n\n这些资料尚不完整。你可以先恢复建议章节，或仅本次知情后继续\(action)。"
+    private func askForAcceptance() {
+        guard let draft = editor.currentChapter else { return }
+        let shortWarning = editor.preflightAcceptanceMessage
+        let overrideChecker: Bool
+        if case .failed("checker_override_required", _, _) = editor.writingPhase {
+            overrideChecker = true
+        } else {
+            overrideChecker = !editor.checkerAppliesToVisibleDraft || editor.checkerResult?.displayVerdict != "passed"
+        }
+        let checkerWarning = overrideChecker ? "当前正文尚未通过检查，你可以确认后定稿。" : nil
+        let message = [shortWarning, checkerWarning].compactMap { $0 }.joined(separator: "\n\n")
+        acceptance = (draft, overrideChecker, shortWarning != nil, message)
+        showingAcceptWarning = true
     }
 
     private var pageNavigation: some View {
@@ -529,13 +538,12 @@ struct V2IOSChapterDeskView: View {
         case .generate, .retryGeneration: actions.run(editor: editor) { if let chapter = await editor.generate() { workspace.upsert(chapter) } }
         case .cancelGeneration: actions.run(editor: editor) { if let chapter = await editor.cancelWriting() { workspace.upsert(chapter) } }
         case .rerunChecker: actions.run(editor: editor) { _ = await editor.rerunChecker() }
-        case .retryGeneratedCandidateChecker: actions.run(editor: editor) { if let chapter = await editor.retryGeneratedCandidateChecker() { workspace.upsert(chapter) } }
         case .accept: actions.run(editor: editor) { if let chapter = await editor.accept() { workspace.upsert(chapter) } }
-        case .acceptWithWarning: showingAcceptWarning = true
+        case .acceptWithWarning: askForAcceptance()
         case .startNewChapter: actions.run(editor: editor) { await workspace.createChapter() }
-        case .retryArchive: actions.run(editor: editor) { if let chapter = await editor.retryArchive() { workspace.upsert(chapter) } }
         case .refreshTaskStatus: actions.run(editor: editor) { if let chapter = await editor.refreshTaskStatus() { workspace.upsert(chapter) } }
         case .openSettings: showingSettings = true
+        case .openReaderBackground: face = .background
         case .none: break
         }
     }
@@ -857,7 +865,12 @@ private struct V2IOSTaskBanner: View {
     var body: some View {
         HStack(spacing: 9) {
             V2DeskStatusMark(marker: marker, diameter: 7)
-            Text(banner.text).font(V2DeskType.control(12.5)).lineLimit(2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(banner.text).font(V2DeskType.control(12.5, weight: .medium)).lineLimit(2)
+                if let detail = banner.detail, !detail.isEmpty {
+                    Text(detail).font(V2DeskType.control(11.5)).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
             Spacer(minLength: 6)
             if let detail = banner.detail, !detail.isEmpty {
                 Button("查看原因") { showingDetails = true }

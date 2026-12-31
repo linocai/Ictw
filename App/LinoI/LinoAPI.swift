@@ -181,30 +181,26 @@ struct APIClient {
     /// answers immediately with the freshly created job's status; progress is
     /// observed by polling `jobStatus(chapterId:)`.
     func startWrite(
-        chapterId: String, replaceDraft: Bool, contentRevision: Int,
-        acknowledgedContextToken: String? = nil
+        chapterId: String, replaceDraft: Bool, contentRevision: Int
     ) async throws -> WriteJobStatus {
         try await request(
-            "/chapters/\(chapterId)/write", method: "POST",
-            body: WriteStartPayload(
-                replace_draft: replaceDraft,
-                acknowledged_context_token: acknowledgedContextToken
-            ), ifMatch: contentRevision
+            "/chapters/\(chapterId)/v3/write", method: "POST",
+            body: WriteStartPayload(replace_draft: replaceDraft), ifMatch: contentRevision
         )
     }
 
-    /// Polls the latest job snapshot (write or extract) for a chapter.
+    /// Polls the latest job snapshot for a chapter.
     func jobStatus(chapterId: String) async throws -> WriteJobStatus {
         try await request("/chapters/\(chapterId)/job")
     }
 
-    /// Starts the background Extractor job for a chapter's draft.
+    /// Finalizes the current draft and returns the accepted chapter.
     func accept(
         chapterId: String, contentRevision: Int, overrideChecker: Bool = false,
         allowShortDraft: Bool = false
     ) async throws -> WriteJobStatus {
         try await request(
-            "/chapters/\(chapterId)/accept", method: "POST",
+            "/chapters/\(chapterId)/v3/accept", method: "POST",
             body: CheckerAcceptPayload(
                 override_checker: overrideChecker,
                 allow_short_draft: allowShortDraft
@@ -212,54 +208,29 @@ struct APIClient {
         )
     }
 
-    func retryArchive(
-        chapterId: String, contentRevision: Int, acknowledgedContextToken: String? = nil
-    ) async throws -> WriteJobStatus {
+    func startChecker(chapterId: String, contentRevision: Int) async throws -> WriteJobStatus {
         try await request(
-            "/chapters/\(chapterId)/archive/retry", method: "POST",
-            body: ArchiveRetryPayload(acknowledged_context_token: acknowledgedContextToken),
-            ifMatch: contentRevision
+            "/chapters/\(chapterId)/v3/check/start", method: "POST",
+            body: [String: String](), ifMatch: contentRevision
         )
     }
 
-    func rerunChecker(
-        chapterId: String, contentRevision: Int, acknowledgedContextToken: String? = nil
-    ) async throws -> CheckerRunResult {
+    func readerBackground(chapterId: String) async throws -> ReaderBackground {
+        try await request("/chapters/\(chapterId)/v3/background")
+    }
+
+    func refreshReaderBackground(chapterId: String, contentRevision: Int) async throws -> WriteJobStatus {
         try await request(
-            "/chapters/\(chapterId)/check", method: "POST",
-            body: CheckerRunPayload(acknowledged_context_token: acknowledgedContextToken),
-            ifMatch: contentRevision
+            "/chapters/\(chapterId)/v3/background/refresh", method: "POST",
+            body: [String: String](), ifMatch: contentRevision
         )
     }
 
-    /// Build 64 starts visible-prose checks as JobRuns, then observes their
-    /// terminal result through the normal chapter-job poll.  Keep the older
-    /// synchronous method above solely for an older server/client pairing.
-    func startChecker(
-        chapterId: String, contentRevision: Int, acknowledgedContextToken: String? = nil
-    ) async throws -> WriteJobStatus {
+    func cancelWrite(chapterId: String, jobId: String) async throws -> Chapter {
         try await request(
-            "/chapters/\(chapterId)/check/start", method: "POST",
-            body: CheckerRunPayload(acknowledged_context_token: acknowledgedContextToken),
-            ifMatch: contentRevision
+            "/chapters/\(chapterId)/write/cancel", method: "POST",
+            body: CancelWritePayload(job_id: jobId)
         )
-    }
-
-    func retryCandidateChecker(
-        chapterId: String, sourceJobId: String, contentRevision: Int, requestID: String? = nil
-    ) async throws -> WriteJobStatus {
-        try await request(
-            "/chapters/\(chapterId)/checker/retry", method: "POST",
-            body: CheckerRetryPayload(source_job_id: sourceJobId, request_id: requestID), ifMatch: contentRevision
-        )
-    }
-
-    func productionReadiness(chapterId: String) async throws -> ProductionReadiness {
-        try await request("/chapters/\(chapterId)/production-readiness")
-    }
-
-    func cancelWrite(chapterId: String) async throws -> Chapter {
-        try await request("/chapters/\(chapterId)/write/cancel", method: "POST")
     }
 
     /// Read-only dry-run: mirrors exactly what a reopen's cascade would
@@ -374,7 +345,6 @@ struct APIClient {
 
 private struct WriteStartPayload: Encodable, Sendable {
     let replace_draft: Bool
-    let acknowledged_context_token: String?
 }
 
 private struct CheckerAcceptPayload: Encodable, Sendable {
@@ -382,17 +352,8 @@ private struct CheckerAcceptPayload: Encodable, Sendable {
     let allow_short_draft: Bool
 }
 
-private struct ArchiveRetryPayload: Encodable, Sendable {
-    let acknowledged_context_token: String?
-}
-
-private struct CheckerRunPayload: Encodable, Sendable {
-    let acknowledged_context_token: String?
-}
-
-private struct CheckerRetryPayload: Encodable, Sendable {
-    let source_job_id: String
-    let request_id: String?
+private struct CancelWritePayload: Encodable, Sendable {
+    let job_id: String
 }
 
 struct AnyEncodable: Encodable, @unchecked Sendable {

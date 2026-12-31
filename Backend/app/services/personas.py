@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agents.reader import READER_PROTOCOL
 from app.models import AgentModelBinding, AgentPersona, BookAgentPersona
 
 
@@ -34,6 +35,7 @@ DEFAULT_PERSONAS: dict[str, str] = {
         "也可以围绕一个持续的文学性场景展开。既有事实与新建议必须清楚分开，每个方向充分展开为可直接采用的 Bible，"
         "在用户给出的推进边界以内自然收束，不跳过人物关系或长期主线的中间阶段；不用固定大纲或场景编号填满篇幅。"
     ),
+    "reader": "你是细致的小说精读编辑。以定稿原文为准，记清人物各自所知、事件的先后和仍未解决的事，让作者与写作者有可靠的本章背景。",
 }
 
 
@@ -78,6 +80,7 @@ AGENT_ROLES = tuple(DEFAULT_PERSONAS.keys())
 # user-editable product copy; this is the program-owned contract appended by
 # each v1.6 agent implementation and exposed read-only by Settings.
 PROGRAM_PROTOCOLS: dict[str, str] = {
+    "reader": READER_PROTOCOL,
     "memory_selector": (
         "不可编辑程序协议：只选择提供的更远历史候选M编号，返回 selected_source_ids 与 conflict_source_ids。"
         "不输出自由文本、结尾起点或时间因果解释；原文由程序装配。选择顺序只代表相关性，两数组不得重复或交叉。"
@@ -85,18 +88,13 @@ PROGRAM_PROTOCOLS: dict[str, str] = {
     ),
     "writer": (
         "不可编辑程序协议：\n"
-        "1. 主线\n以作者实际填写的 Bible 为本章剧情依据，不要求固定格式。核心事件必须真正呈现，"
-        "不得替换成相似事件，或弱化成背景、回忆和一笔带过的交代。\n\n"
-        "2. 叙述顺序\nBible 中情节分点的排列顺序，就是正文应采用的叙述顺序，不得自行改成时间顺序。"
-        "作者明确安排的倒叙、插叙照其要求执行；背景设定和补充说明不当作剧情步骤。"
-        "不得跳过必要过程、重排主线，或提前兑现后面的结果再回头重演。\n\n"
-        "3. 收束边界\n完整实现本章要求，并在作者指定的落点收束。不得越过明确禁止事项，"
-        "把留待后续的事件、结果或重大关系变化提前写完；篇幅不足也不能成为越界的理由。\n\n"
-        "4. 自然展开\n未指定的细节允许围绕主线自然补充，包括互动、场景衔接、局部波折和渐进变化。"
-        "不强制场景数或描写比例，不另起无关支线。\n\n"
-        "5. 历史与人物\n按所给世界观、人物授权和历史资料保持一致；历史不扩大人物授权。"
-        "区分已发生、已知与本章新增，不把已有认知和已完成进展再次写成首次发现或新转折。"
-        "允许明确回忆、日常重复和呼应，不凭资料排列推断时间，熟悉与试探不等于关系跃迁已经完成。"
+        "以作者实际填写的 Bible 为本章任务，不要求固定格式。沿情节分点的排列顺序叙述，完整呈现核心事件和必要过程；"
+        "明确安排的倒叙、插叙照其要求写，背景说明用于理解情节。保持原有事件和顺序，避免以替代情节、一笔带过或提前兑现结果来跳过过程。\n"
+        "沿当前情节横向充分展开。写清动作、感受、人物互动、场景细节和自然衔接，让局部波折与渐进变化服务于本章任务。"
+        "在作者指定的落点收束。没有明确边界时，完成本章任务便自然收笔，把下一件事留给后续。以当前情节的丰富性支撑篇幅，避免越界或重复推进。\n"
+        "与给定的世界观、人物卡和历史背景保持一致，相信读者记得人物身份、外貌和既有设定，按情节需要呈现。"
+        "实际出场仅限本章已选人物；姓名豁免只允许提及，历史资料不增加授权。"
+        "分清已发生的事、人物各自已知的事与本章新增进展。明确的回忆、日常重复和呼应可以自然呈现。只输出完整正文。"
     ),
     "checker": (
         "不可编辑程序协议：只输出 JSON 检查结论 passed、suspect 或 violation，以及逐项"
@@ -164,6 +162,14 @@ PROGRAM_PROTOCOLS: dict[str, str] = {
 def compose_system_prompt(role: str, editable_persona: str) -> str:
     """Append a non-overridable protocol to the user-editable persona."""
     return f"{editable_persona.strip()}\n\n{PROGRAM_PROTOCOLS[role]}"
+
+
+def settings_program_protocol(role: str) -> str:
+    if role == "checker":
+        from app.agents.checker import CHECKER_V3_PROTOCOL
+
+        return CHECKER_V3_PROTOCOL
+    return PROGRAM_PROTOCOLS[role]
 
 
 def seed_defaults(db: Session) -> None:

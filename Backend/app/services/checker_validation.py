@@ -437,6 +437,35 @@ def _safe_identity_issues(
     return result
 
 
+def _checked_name_hits(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    raw_hits = snapshot.get("name_hits", [])
+    if not isinstance(raw_hits, list) or any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("hit_id"), str)
+        or not isinstance(item.get("source_id"), str)
+        or not isinstance(item.get("text"), str)
+        or not isinstance(item.get("candidate_character_ids"), list)
+        or not isinstance(item.get("selected_character_ids"), list)
+        or any(not isinstance(value, str) for value in item["candidate_character_ids"] + item["selected_character_ids"])
+        or type(item.get("source_start")) is not int
+        or type(item.get("source_end")) is not int
+        for item in raw_hits
+    ):
+        raise CheckerValidationError("冻结姓名命中目录无效", reason_code="invalid_name_catalog")
+    hits = {item["hit_id"]: item for item in raw_hits}
+    if len(hits) != len(raw_hits):
+        raise CheckerValidationError("冻结姓名命中目录无效", reason_code="invalid_name_catalog")
+    return hits
+
+
+def _identity_reason(kind: str, name: str) -> str:
+    return {
+        "unselected_character": f"“{name}”被识别为人物，但未加入本章人物；请补选人物或设置姓名豁免。",
+        "ambiguous_character": f"“{name}”对应多个同名人物；请明确本章使用的人物。",
+        "uncertain_character": f"“{name}”的身份尚不明确；请确认人物选择或设置姓名豁免。",
+    }[kind]
+
+
 @dataclass(frozen=True)
 class ValidatedCheckerResult:
     result: dict[str, Any]
@@ -478,25 +507,7 @@ def validate_checker_result(
     if verdict == "passed" and checked_issues:
         raise CheckerValidationError("passed 不能携带 issue", reason_code="invalid_verdict_issues")
 
-    raw_hits = snapshot.get("name_hits", [])
-    if not isinstance(raw_hits, list):
-        raise CheckerValidationError("冻结姓名命中目录无效", reason_code="invalid_name_catalog")
-    if any(
-        not isinstance(item, dict)
-        or not isinstance(item.get("hit_id"), str)
-        or not isinstance(item.get("source_id"), str)
-        or not isinstance(item.get("text"), str)
-        or not isinstance(item.get("candidate_character_ids"), list)
-        or not isinstance(item.get("selected_character_ids"), list)
-        or any(not isinstance(value, str) for value in item.get("candidate_character_ids", []) + item.get("selected_character_ids", []))
-        or type(item.get("source_start")) is not int
-        or type(item.get("source_end")) is not int
-        for item in raw_hits
-    ):
-        raise CheckerValidationError("冻结姓名命中目录无效", reason_code="invalid_name_catalog")
-    hits = {item["hit_id"]: item for item in raw_hits}
-    if len(hits) != len(raw_hits):
-        raise CheckerValidationError("冻结姓名命中目录无效", reason_code="invalid_name_catalog")
+    hits = _checked_name_hits(snapshot)
     checked_uses = _checked_name_uses(name_uses, hits, snapshot)
     for item in checked_uses:
         if item["classification"] == "ordinary_word":
@@ -513,11 +524,7 @@ def validate_checker_result(
                 raise CheckerValidationError("姓名命中缺少有效冻结来源", reason_code="invalid_name_catalog")
             checked_issues.append({
                 "kind": expected_kind,
-                "reason": {
-                    "unselected_character": f"“{hit['text']}”被识别为人物，但未加入本章人物；请补选人物或设置姓名豁免。",
-                    "ambiguous_character": f"“{hit['text']}”对应多个同名人物；请明确本章使用的人物。",
-                    "uncertain_character": f"“{hit['text']}”的身份尚不明确；请确认人物选择或设置姓名豁免。",
-                }[expected_kind],
+                "reason": _identity_reason(expected_kind, hit["text"]),
                 "draft_evidence": hit["text"] if source_id == "draft" else "",
                 "bible_evidence": hit["text"] if source_id == "bible" else "",
                 "source_kind": source["kind"], "source_id": source_id,
@@ -540,6 +547,69 @@ def validate_checker_result(
     if check_attempt_id:
         result["check_attempt_id"] = check_attempt_id
     return result
+
+
+def validate_visible_checker_result(raw: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Validate the concise v3 review and enforce program-owned identity checks."""
+    if not isinstance(raw, dict) or set(raw) not in ({"verdict", "issues"}, {"verdict", "issues", "name_uses"}):
+        raise CheckerValidationError("审稿返回字段不符合协议", reason_code="invalid_top_level")
+    verdict = raw["verdict"]
+    issues = raw["issues"]
+    name_uses = raw.get("name_uses", [])
+    if (
+        not isinstance(verdict, str) or verdict not in {"passed", "suspect", "violation"}
+        or not isinstance(issues, list) or not isinstance(name_uses, list)
+    ):
+        raise CheckerValidationError("审稿结论或问题列表无效", reason_code="invalid_top_level")
+
+    checked_issues: list[dict[str, str]] = []
+    bible_empty = not snapshot["bible"].strip()
+    for index, issue in enumerate(issues):
+        if not isinstance(issue, dict) or set(issue) != {"kind", "reason"}:
+            raise CheckerValidationError("审稿问题字段不符合协议", reason_code="invalid_issue_fields", diagnostics={"issue_index": index})
+        if any(not isinstance(value, str) or not value.strip() for value in issue.values()):
+            raise CheckerValidationError("审稿问题缺少类型或理由", reason_code="invalid_issue_values", diagnostics={"issue_index": index})
+        kind = issue["kind"].strip()
+        if bible_empty and kind in {MISSING_REQUIREMENT_KIND, "required_order_conflict"}:
+            raise CheckerValidationError("空 Bible 不产生剧情要求", reason_code="empty_bible_cited", diagnostics={"issue_index": index})
+        checked_issues.append({"kind": kind, "reason": issue["reason"].strip()})
+    if verdict == "passed" and checked_issues:
+        raise CheckerValidationError("passed 不能携带 issue", reason_code="invalid_verdict_issues")
+
+    hits = _checked_name_hits(snapshot)
+    sources = _catalog(snapshot)
+    normalized = {key: unicodedata.normalize("NFKC", sources[key]["text"]) for key in ("draft", "bible") if key in sources}
+    for hit in hits.values():
+        source = normalized.get(hit["source_id"], "")
+        start, end = hit["source_start"], hit["source_end"]
+        if not (0 <= start < end <= len(source) and source[start:end] == hit["text"]):
+            raise CheckerValidationError("姓名命中与冻结来源不一致", reason_code="invalid_name_catalog")
+    checked_uses = _checked_name_uses(name_uses, hits, snapshot)
+    identity_reasons: set[tuple[str, str]] = set()
+    for use in checked_uses:
+        classification = use["classification"]
+        if classification == "ordinary_word":
+            continue
+        hit = hits[use["hit_id"]]
+        kind = _identity_issue_required(hit, classification)
+        name = hit["text"]
+        if (kind, name) not in identity_reasons:
+            checked_issues.append({"kind": kind, "reason": _identity_reason(kind, name)})
+            identity_reasons.add((kind, name))
+        if classification == "character":
+            verdict = "violation"
+        elif verdict == "passed":
+            verdict = "suspect"
+    if verdict != "passed" and not checked_issues:
+        raise CheckerValidationError("suspect 或 violation 必须携带 issue", reason_code="invalid_verdict_issues")
+
+    return {
+        "verdict": verdict,
+        "issues": checked_issues,
+        "name_uses": checked_uses,
+        "identity_issues": _safe_identity_issues(checked_uses, hits, snapshot),
+        "input_fingerprint": snapshot["input_fingerprint"],
+    }
 
 
 def checker_failure_message(exc: Exception) -> str:

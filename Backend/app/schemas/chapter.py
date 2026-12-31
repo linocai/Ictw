@@ -184,6 +184,19 @@ class WriteRequest(BaseModel):
     acknowledged_context_token: str | None = None
 
 
+class WriteCancelRequest(BaseModel):
+    job_id: str = Field(min_length=1, max_length=36)
+
+
+class ReaderRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReaderBackgroundRead(BaseModel):
+    text: str | None = None
+    stale: bool = False
+
+
 class InspirationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

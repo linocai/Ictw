@@ -70,7 +70,13 @@ from app.services.write_ownership import (
 
 
 TERMINAL_PHASES = {"done", "failed", "cancelled"}
+VISIBLE_DRAFT_PROTOCOL = "production-input-v4"
 logger = logging.getLogger(__name__)
+
+
+def is_visible_draft_run(run: JobRun) -> bool:
+    binding = run.model_binding_snapshot
+    return isinstance(binding, dict) and binding.get("protocol_version") == VISIBLE_DRAFT_PROTOCOL
 
 
 class WriteJobConflict(Exception):
@@ -108,6 +114,7 @@ class WriteJob:
         selector_input_snapshot: dict[str, Any] | None = None,
         reused_memory_manifest: dict[str, Any] | None = None,
         rewrite_reference_key: str | None = None,
+        protocol_version: str | None = None,
     ) -> None:
         self.chapter_id = chapter_id
         self.job_id = job_id
@@ -135,6 +142,7 @@ class WriteJob:
         self.selector_input_snapshot = selector_input_snapshot or {}
         self.reused_memory_manifest = reused_memory_manifest
         self.rewrite_reference_key = rewrite_reference_key
+        self.protocol_version = protocol_version
         self.cancel_event = threading.Event()
         self.thread: threading.Thread | None = None
         self.discard_on_cancel = False
@@ -225,7 +233,12 @@ class WriteJobRegistry:
         return self.cancel(job, discard=discard)
 
     def finish_if_current(self, job: WriteJob, persist: Callable[[], None], *, phase: str) -> bool:
-        """Persist a terminal result only while this job exclusively owns the chapter.
+        return self.persist_if_current(job, persist, phase=phase, terminal=True)
+
+    def persist_if_current(
+        self, job: WriteJob, persist: Callable[[], Any], *, phase: str, terminal: bool = False,
+    ) -> bool:
+        """Persist a progress or terminal decision while this job owns the chapter.
 
         First prove that the registry still points to this live job, then mark
         the job as finalizing under its state lock.  The callback may acquire a
@@ -234,6 +247,9 @@ class WriteJobRegistry:
         for conditional-write routes; cancellation that arrives after the
         finalization marker deliberately loses, matching the old behavior
         where final persistence held the registry mutex.
+
+        A persistence callback may return the phase it selected in the same
+        transaction as its other changes.
         """
         with self._lock:
             if (
@@ -252,22 +268,25 @@ class WriteJobRegistry:
                 return False
             job._finalizing = True
         try:
-            if persist() is False:
+            outcome = persist()
+            if outcome is False:
                 return False
             with job._lock:
-                job.phase = phase
-                job._terminal = True
+                job.phase = outcome if isinstance(outcome, str) else phase
+                job._terminal = terminal
             return True
         finally:
             with job._lock:
                 job._finalizing = False
 
-    def launch(self, job: WriteJob, session_factory: sessionmaker[Session]) -> None:
-        target = {
+    def launch(
+        self, job: WriteJob, session_factory: sessionmaker[Session], *, target: Callable[..., None] | None = None,
+    ) -> None:
+        worker = target or {
             "extract": _run_extract_job,
             "check": _run_checker_retry_job,
         }.get(job.kind, _run_job)
-        job.thread = threading.Thread(target=target, args=(job, session_factory), daemon=True)
+        job.thread = threading.Thread(target=worker, args=(job, session_factory), daemon=True)
         job.thread.start()
 
 
@@ -309,6 +328,8 @@ def _apply_job_phase(db: Session, job_id: str, phase: str, **fields: Any) -> boo
             manuscript_state = "unknown"
         elif chapter.status == "finalized":
             manuscript_state = "accepted"
+        elif stage == "checking" and run.candidate_id and is_visible_draft_run(run):
+            manuscript_state = "visible_draft_retained"
         elif stage == "checking" and run.candidate_id:
             candidate = db.get(ChapterDraftCandidate, run.candidate_id)
             draft = run.input_snapshot.get("draft") if isinstance(run.input_snapshot, dict) else {}
@@ -373,7 +394,7 @@ def fail_unlaunched_job(
                     latest_job_id == job.job_id,
                 )
                 .values(
-                    draft_text=job.baseline_text,
+                    draft_text=Chapter.draft_text if job.protocol_version == VISIBLE_DRAFT_PROTOCOL else job.baseline_text,
                     status=job.baseline_status,
                     updated_at=utc_now(),
                     content_revision=Chapter.content_revision + 1,
@@ -391,7 +412,7 @@ def fail_unlaunched_job(
             "failed",
             error_code=error_code,
             error_message=error_message,
-            error_context={"agent_role": "write_pipeline" if job.kind == "write" else "checker"},
+            error_context={"agent_role": {"write": "write_pipeline", "reader": "reader"}.get(job.kind, "checker")},
             checker_result=checker_result,
         ):
             db.rollback()

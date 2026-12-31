@@ -80,6 +80,7 @@ def test_deepseek_flash_can_be_selected_and_sends_role_thinking_policy(
     bounded = agent_role in {"extractor", "inspiration_creator"}
     assert binding["llm_profile_id"] == profile_id
     assert binding["effective_thinking_enabled"] is (not bounded)
+    assert binding["effective_reasoning_effort"] == ("max" if agent_role == "reader" else None)
     # Exercise the actual runtime factory and wire payload, without calling
     # the provider: accepting a binding alone does not prove thinking is off.
     with SessionLocal() as db:
@@ -87,7 +88,10 @@ def test_deepseek_flash_can_be_selected_and_sends_role_thinking_policy(
         payload = runtime._payload(system="test", user="test", stream=False, temperature=0.7)
     assert payload["model"] == "deepseek-flash"
     assert payload["thinking"] == {"type": "disabled" if bounded else "enabled"}
-    assert "reasoning_effort" not in payload
+    if agent_role == "reader":
+        assert payload["reasoning_effort"] == "max"
+    else:
+        assert "reasoning_effort" not in payload
     if bounded:
         assert payload["top_p"] == 0.95
     else:

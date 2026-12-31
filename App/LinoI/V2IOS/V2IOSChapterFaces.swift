@@ -176,14 +176,13 @@ struct V2IOSEvidenceFace: View {
                 V2IOSSectionLabel(title: "检查结果")
                 evidence
                 if !(editor.currentChapter?.draftText.v2IOSTrimmed.isEmpty ?? true) {
-                    Button(editor.checkerRefreshing ? "正在复查…" : "重新复查当前正文") {
+                    Button(editor.checkerRefreshing ? "正在复查…" : "复查当前正文") {
                         actions.run(editor: editor) { _ = await editor.rerunChecker() }
                     }
                     .buttonStyle(.bordered)
                     .disabled(actions.busy || !actions.canMutate(editor: editor) || !sync.networkActionsAvailable)
                 }
                 nameClarification.disabled(actions.busy || !actions.canMutate(editor: editor) || !sync.networkActionsAvailable)
-                archive
             }
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
         }
@@ -283,88 +282,91 @@ struct V2IOSEvidenceFace: View {
         }
     }
 
-    @ViewBuilder private var archive: some View {
-        switch snapshot.archive {
-        case .notStarted: EmptyView()
-        case .pending:
-            HStack(spacing: 8) {
-                V2DeskStatusMark(marker: V2DeskMarker(kind: .solidDot, tone: .accent))
-                Text("正在整理这一章的记忆").font(V2DeskType.control(12.5))
-            }.padding(.top, 12)
-        case .complete(let facts, _):
-            HStack(spacing: 8) {
-                V2DeskStatusMark(marker: .confirmed)
-                Text("这一章留下的 · \(facts) 条事实").font(V2DeskType.control(12.5))
-            }.padding(.top, 12)
-        case .usableWithAttention(let facts, let gaps, let detail):
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) {
-                    V2DeskStatusMark(marker: .confirmed)
-                    Text("这一章留下的 · \(facts) 条事实").font(V2DeskType.control(12.5))
-                }
-                HStack(spacing: 7) {
-                    V2DeskStatusMark(marker: .unreliable)
-                    Text(gaps > 0 ? "部分人物状态待整理" : "本次更新没有完成")
-                        .font(V2DeskType.control(11.5, weight: .medium))
-                }
-                if let detail, !detail.v2IOSTrimmed.isEmpty {
-                    Text(detail).font(V2DeskType.control(11.5)).foregroundStyle(Color.secondary)
-                }
-                if let archive = editor.currentChapter?.archive {
-                    V2IOSArchiveAttentionDetails(archive: archive)
-                }
-            }.padding(.top, 12)
-        case .attention(_, let preview):
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 8) { V2DeskStatusMark(marker: .unreliable); Text("记忆需要重新整理").font(V2DeskType.control(12.5, weight: .medium)) }
-                if let preview { Text("第 \(preview.status) 个归档版本仅供预览，不进入后续写作。") .font(V2DeskType.control(11.5)).foregroundStyle(Color.secondary) }
-            }.padding(.top, 12)
-        }
-    }
 }
 
-private struct V2IOSArchiveAttentionDetails: View {
-    let archive: ChapterArchive
+struct V2IOSReaderBackgroundFace: View {
+    @ObservedObject var actions: V2IOSChapterActionCoordinator
+    var cancelRefresh: (() -> Void)? = nil
+    @EnvironmentObject private var editor: ChapterEditorStore
+    @EnvironmentObject private var sync: ClientSyncStore
 
     var body: some View {
-        let diagnostics = archive.attentionDiagnostics
-        if !diagnostics.isEmpty || archive.latestAttempt?.status == "failed" || archive.latestAttemptStatus == "failed" {
-            DisclosureGroup("查看待整理详情") {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(diagnostics) { item in
-                        DisclosureGroup(ArchiveDiagnosticPresentation.title(for: item)) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(item.message)
-                                ForEach(Array(item.variants.enumerated()), id: \.offset) { _, variant in
-                                    Text(ArchiveDiagnosticPresentation.variantLabel(variant))
-                                }
-                                Text("恢复：\(item.recovery)")
-                            }
-                            .font(V2DeskType.control(11.5))
-                            .foregroundStyle(Color.secondary)
-                            .padding(.top, 4)
-                        }
-                        .font(V2DeskType.control(11.5, weight: .medium))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    if editor.readerBackgroundLoading { ProgressView().controlSize(.small) }
+                    Button("刷新本章背景") {
+                        actions.run(editor: editor) { await editor.refreshReaderBackground() }
                     }
-                    if archive.latestAttempt?.status == "failed" || archive.latestAttemptStatus == "failed" {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("最近一次整理没有完成")
-                                .font(V2DeskType.control(11.5, weight: .medium))
-                            if let message = archive.latestAttempt?.errorMessage, !message.v2IOSTrimmed.isEmpty {
-                                Text("原因：\(message)")
-                            }
-                            if let code = archive.latestAttempt?.errorCode, !code.v2IOSTrimmed.isEmpty {
-                                Text("错误代码：\(code)")
-                            }
-                            Text("恢复：\(archive.recoverySuggestion)")
-                        }
-                        .font(V2DeskType.control(11.5))
-                        .foregroundStyle(Color.secondary)
+                    .buttonStyle(.bordered)
+                    .disabled(actions.busy || !editor.canRefreshReaderBackground || !sync.networkActionsAvailable)
+                    if let cancelRefresh, editor.taskKind == "reader", editor.canCancelJob {
+                        Button("取消刷新", action: cancelRefresh)
+                            .disabled(actions.busy || !sync.networkActionsAvailable)
                     }
                 }
+                if let error = editor.readerBackgroundError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(V2DeskType.control(13))
+                        .foregroundStyle(.secondary)
+                    if editor.taskKind != "reader" || !editor.writingPhase.isFailed {
+                        Button("重新读取") { Task { await editor.loadReaderBackground() } }
+                            .disabled(editor.readerBackgroundLoading || !sync.networkActionsAvailable)
+                    }
+                } else if !sync.networkActionsAvailable, editor.readerBackground == nil {
+                    Text("联网后可查看本章背景。")
+                        .font(V2DeskType.control(13)).foregroundStyle(.secondary)
+                }
+                if let background = editor.readerBackground {
+                    if background.stale {
+                        Label("前文或本章取材依据已变动，可刷新背景。", systemImage: "clock")
+                            .font(V2DeskType.control(12.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let text = background.text, !text.v2IOSTrimmed.isEmpty {
+                        Text(text)
+                            .font(V2DeskType.prose(14))
+                            .lineSpacing(5)
+                            .textSelection(.enabled)
+                    } else if !editor.readerBackgroundLoading {
+                        Text("目前没有已整理的背景。")
+                            .font(V2DeskType.control(13)).foregroundStyle(.secondary)
+                    }
+                }
+                if let archive = editor.currentChapter?.archive {
+                    legacyArchive(archive)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+        }
+    }
+
+    @ViewBuilder private func legacyArchive(_ archive: ChapterArchive) -> some View {
+        if !archive.summary.v2IOSTrimmed.isEmpty || !archive.facts.isEmpty
+            || archive.inactivePreview != nil || !archive.attentionDiagnostics.isEmpty {
+            DisclosureGroup("旧归档资料") {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !archive.summary.v2IOSTrimmed.isEmpty { Text(archive.summary) }
+                    ForEach(archive.facts) { Text($0.text) }
+                    if let preview = archive.inactivePreview, !preview.summary.v2IOSTrimmed.isEmpty {
+                        Text("旧版摘要 · 仅供查阅").foregroundStyle(.secondary)
+                        Text(preview.summary)
+                    }
+                    ForEach(archive.attentionDiagnostics) { item in
+                        DisclosureGroup(ArchiveDiagnosticPresentation.title(for: item)) {
+                            Text(item.message)
+                            ForEach(Array(item.variants.enumerated()), id: \.offset) { _, variant in
+                                Text(ArchiveDiagnosticPresentation.variantLabel(variant))
+                            }
+                        }
+                    }
+                }
+                .font(V2DeskType.prose(13))
+                .textSelection(.enabled)
                 .padding(.top, 8)
             }
-            .font(V2DeskType.control(11.5, weight: .medium))
+            .font(V2DeskType.control(12, weight: .medium))
         }
     }
 }

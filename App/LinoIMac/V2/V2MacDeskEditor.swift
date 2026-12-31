@@ -196,9 +196,17 @@ private struct V2MacDeskTaskBanner: View {
     var body: some View {
         HStack(spacing: 10) {
             V2DeskStatusMark(marker: V2DeskMarker(kind: banner.tone == .neutral ? .hollowRing : .solidDot, tone: banner.tone), diameter: 7)
-            Text(banner.text)
-                .font(V2DeskType.control(12.5))
-                .foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(banner.text)
+                    .font(V2DeskType.control(12.5, weight: .medium))
+                    .foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
+                if let detail = banner.detail, !detail.isEmpty {
+                    Text(detail)
+                        .font(V2DeskType.control(11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
             Spacer(minLength: 8)
             if let detail = banner.detail, !detail.isEmpty {
                 Button("查看原因") { showingDetails = true }
@@ -221,12 +229,12 @@ private struct V2MacDeskTaskBanner: View {
     }
 
     private var background: Color {
-        switch banner.kind {
-        case .writing, .checking, .accepting, .archiving: V2DeskPalette.color(.taskWriting, scheme: colorScheme)
-        case .proseUpdated: V2DeskPalette.color(.taskSuccess, scheme: colorScheme)
-        case .checkerUnavailable, .archiveFailed, .connectionInterrupted: V2DeskPalette.color(.taskWarning, scheme: colorScheme)
-        case .generationFailed: V2DeskPalette.color(.taskFailure, scheme: colorScheme)
-        case .cancelled, .localSaveNeedsAttention: V2DeskPalette.color(.card, scheme: colorScheme)
+        switch banner.tone {
+        case .accent: V2DeskPalette.color(.taskWriting, scheme: colorScheme)
+        case .success: V2DeskPalette.color(.taskSuccess, scheme: colorScheme)
+        case .warning: V2DeskPalette.color(.taskWarning, scheme: colorScheme)
+        case .danger: V2DeskPalette.color(.taskFailure, scheme: colorScheme)
+        case .neutral, .stale: V2DeskPalette.color(.card, scheme: colorScheme)
         }
     }
 }
@@ -248,7 +256,7 @@ private struct V2MacDeskActionBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Button("意图与证据", action: onOpenContext)
+            Button("本章资料", action: onOpenContext)
                 .buttonStyle(V2MacDeskButton(kind: .quiet, compact: true))
             Spacer()
             if snapshot.chapterState == .accepted {
@@ -322,7 +330,7 @@ private struct V2MacDeskActionBar: View {
     }
 }
 
-// MARK: - Context, evidence and archive
+// MARK: - Chapter context
 
 struct V2MacContextPanel: View {
     @Binding var face: V2MacContextFace
@@ -347,7 +355,7 @@ struct V2MacContextPanel: View {
                     switch face {
                     case .intent: V2MacIntentFace(onOpenSheet: onOpenSheet)
                     case .evidence: V2MacEvidenceFace()
-                    case .memory: V2MacArchiveFace()
+                    case .background: V2MacReaderBackgroundFace()
                     }
                 }
                 .padding(20)
@@ -371,7 +379,7 @@ struct V2MacCollapsedContextRail: View {
                             .offset(x: 4, y: -3)
                     }
                 }
-                Text("意图")
+                Text("本章资料")
                     .font(V2DeskType.control(10.5))
                     .rotationEffect(.degrees(90))
                     .padding(.top, 24)
@@ -496,6 +504,7 @@ private struct V2MacCharacterChips: View {
 
 private struct V2MacEvidenceFace: View {
     @EnvironmentObject private var editor: ChapterEditorStore
+    @EnvironmentObject private var sync: ClientSyncStore
     @Environment(\.colorScheme) private var colorScheme
 
     private var snapshot: V2DeskSnapshot {
@@ -514,7 +523,7 @@ private struct V2MacEvidenceFace: View {
                     .font(V2DeskType.control(12))
                     .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
             case .unavailable:
-                Text("这次没能检查。正文仍保留在这里。")
+                Text("检查没有得出结论，可以复查当前正文。")
                     .font(V2DeskType.control(12))
                     .foregroundStyle(V2DeskPalette.color(.warning, scheme: colorScheme))
             case .current(let verdict, let issues):
@@ -531,9 +540,26 @@ private struct V2MacEvidenceFace: View {
                 V2MacEvidenceHeadline(verdict: verdict, stale: true)
                 V2MacEvidenceCards(issues: issues, stale: true)
             }
-            nameClarification
+            if ChapterEditingPolicy.canEdit(editor.currentChapter),
+               editor.currentChapter?.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                Button(editor.checkerRefreshing ? "正在复查…" : "复查当前正文") {
+                    let chapterID = editor.currentChapter?.id
+                    let sessionID = editor.editingSessionID
+                    Task {
+                        guard editor.currentChapter?.id == chapterID, editor.editingSessionID == sessionID else { return }
+                        _ = await editor.rerunChecker()
+                    }
+                }
+                .buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
+                .disabled(!canChangeCheckerState)
+            }
+            nameClarification.disabled(!canChangeCheckerState)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var canChangeCheckerState: Bool {
+        sync.networkActionsAvailable && !editor.writingPhase.isActive && !editor.checkerRefreshing && !editor.isSaving
     }
 
     @ViewBuilder private var checkerContextLimitations: some View {
@@ -611,7 +637,7 @@ private struct V2MacEvidenceHeadline: View {
     let stale: Bool
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        Text(verdict == .passed ? "检查通过 · 对应当前正文" : (verdict == .unavailable ? "检查暂不可用" : "需要留意"))
+        Text(verdict == .passed ? "检查通过 · 对应当前正文" : (verdict == .unavailable ? "检查暂不可用" : "检查发现问题"))
             .font(V2DeskType.control(12.5, weight: .medium))
             .foregroundStyle(stale ? V2DeskPalette.color(.metadataInk, scheme: colorScheme) : (verdict == .passed ? V2DeskPalette.color(.success, scheme: colorScheme) : V2DeskPalette.color(.warning, scheme: colorScheme)))
     }
@@ -628,6 +654,7 @@ private struct V2MacEvidenceCards: View {
             ForEach(issues) { issue in
                 VStack(alignment: .leading, spacing: 7) {
                     Text(issue.kindLabel).font(V2DeskType.control(10.5)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
+                    Text(issue.reason).font(V2DeskType.control(12.5, weight: .medium))
                     if !issue.draftEvidence.isEmpty {
                         Text(issue.draftEvidence).font(V2DeskType.prose(12)).foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
                     }
@@ -639,7 +666,6 @@ private struct V2MacEvidenceCards: View {
                             .font(V2DeskType.control(11.5))
                             .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
                     }
-                    Text(issue.reason).font(V2DeskType.control(11.5)).foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -652,117 +678,108 @@ private struct V2MacEvidenceCards: View {
     }
 }
 
-private struct V2MacArchiveFace: View {
+private struct V2MacReaderBackgroundFace: View {
     @EnvironmentObject private var editor: ChapterEditorStore
-    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var sync: ClientSyncStore
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let archive = editor.currentChapter?.archive {
-                switch archive.status {
-                case "pending", "extracting":
-                    HStack(spacing: 8) { V2DeskStatusMark(marker: V2DeskMarker(kind: .solidDot, tone: .accent), diameter: 7); Text("正在整理这一章的记忆") }
-                        .font(V2DeskType.control(12.5)).foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                case "complete" where archive.hasUsableMemory || archive.effectiveStatus == "none":
-                    if !archive.summary.isEmpty { V2MacArchiveCard(text: archive.summary, label: "章节摘要") }
-                    ForEach(archive.facts) { fact in V2MacArchiveCard(text: fact.text, label: "关键事实 · 第 \(editor.currentChapter?.index ?? 0) 章") }
-                    if let detail = archive.attentionSummary,
-                       archive.effectiveStatus == "with_state_gaps" || archive.latestAttempt?.status == "failed" || archive.latestAttemptStatus == "failed" {
-                        V2MacArchiveAttentionDetails(archive: archive, summary: detail)
-                    }
-                case "partial" where archive.hasUsableMemory:
-                    if !archive.summary.isEmpty { V2MacArchiveCard(text: archive.summary, label: "章节摘要") }
-                    ForEach(archive.facts) { fact in V2MacArchiveCard(text: fact.text, label: "关键事实 · 第 \(editor.currentChapter?.index ?? 0) 章") }
-                    V2MacArchiveAttentionDetails(
-                        archive: archive,
-                        summary: archive.attentionSummary ?? "摘要与事实仍可用；部分人物状态待整理。"
-                    )
-                default:
-                    VStack(alignment: .leading, spacing: 9) {
-                        V2MacDeskStripeBackground().frame(height: 28).clipShape(RoundedRectangle(cornerRadius: 5))
-                        Text("这份记忆不再可靠，只保留为只读预览。")
-                            .font(V2DeskType.control(12)).foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                        if let preview = archive.inactivePreview, !preview.summary.isEmpty { V2MacArchiveCard(text: preview.summary, label: "第 \(editor.currentChapter?.index ?? 0) 章 · 不再可靠", stale: true) }
+            if editor.currentChapter != nil {
+                HStack {
+                    Button("刷新本章背景", action: refreshBackground)
+                        .buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
+                        .disabled(!editor.canRefreshReaderBackground || !sync.networkActionsAvailable)
+                    if editor.readerBackgroundLoading { ProgressView().controlSize(.small) }
+                    if editor.taskKind == "reader", editor.canCancelJob {
+                        Button("取消刷新", action: cancelBackgroundRefresh)
+                            .buttonStyle(V2MacDeskButton(kind: .quiet, compact: true))
+                            .disabled(!sync.networkActionsAvailable)
                     }
                 }
-            } else {
-                Text("接受这一章后，记忆会在这里整理。")
-                    .font(V2DeskType.control(12)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-            }
-        }
-    }
-}
-
-private struct V2MacArchiveAttentionDetails: View {
-    let archive: ChapterArchive
-    let summary: String
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("记忆可用，仍有待整理项")
-                .font(V2DeskType.control(12, weight: .medium))
-            Text(summary)
-                .font(V2DeskType.control(11.5))
-                .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-            if !archive.attentionDiagnostics.isEmpty || archive.latestAttempt?.status == "failed" || archive.latestAttemptStatus == "failed" {
-                DisclosureGroup("查看待整理详情") {
-                    VStack(alignment: .leading, spacing: 9) {
-                        ForEach(archive.attentionDiagnostics) { item in
-                            DisclosureGroup(ArchiveDiagnosticPresentation.title(for: item)) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.message)
-                                    ForEach(Array(item.variants.enumerated()), id: \.offset) { _, variant in
-                                        Text(ArchiveDiagnosticPresentation.variantLabel(variant))
-                                    }
-                                    Text("恢复：\(item.recovery)")
-                                }
-                                .font(V2DeskType.control(11.5))
-                                .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                                .padding(.top, 3)
-                            }
-                            .font(V2DeskType.control(11.5, weight: .medium))
-                        }
-                        if archive.latestAttempt?.status == "failed" || archive.latestAttemptStatus == "failed" {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("最近一次整理没有完成")
-                                    .font(V2DeskType.control(11.5, weight: .medium))
-                                if let message = archive.latestAttempt?.errorMessage,
-                                   !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text("原因：\(message)")
-                                }
-                                if let code = archive.latestAttempt?.errorCode,
-                                   !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text("错误代码：\(code)")
-                                }
-                                Text("恢复：\(archive.recoverySuggestion)")
-                            }
+                if let error = editor.readerBackgroundError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(V2DeskType.control(12))
+                        .foregroundStyle(.secondary)
+                    if editor.taskKind != "reader" || !editor.writingPhase.isFailed {
+                        Button("重新读取") { Task { await editor.loadReaderBackground() } }
+                            .buttonStyle(V2MacDeskButton(kind: .quiet, compact: true))
+                            .disabled(editor.readerBackgroundLoading || !sync.networkActionsAvailable)
+                    }
+                } else if !sync.networkActionsAvailable, editor.readerBackground == nil {
+                    Text("联网后可查看本章背景。")
+                        .font(V2DeskType.control(12)).foregroundStyle(.secondary)
+                }
+                if let background = editor.readerBackground {
+                    if background.stale {
+                        Label("前文或本章取材依据已变动，可刷新背景。", systemImage: "clock")
                             .font(V2DeskType.control(11.5))
-                            .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                        }
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.top, 6)
+                    if let text = background.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(text)
+                            .font(V2DeskType.prose(13))
+                            .lineSpacing(5)
+                            .textSelection(.enabled)
+                    } else if !editor.readerBackgroundLoading {
+                        Text("目前没有已整理的背景。")
+                            .font(V2DeskType.control(12)).foregroundStyle(.secondary)
+                    }
                 }
-                .font(V2DeskType.control(11.5, weight: .medium))
+                if let archive = editor.currentChapter?.archive {
+                    legacyArchive(archive)
+                }
             }
         }
-        .padding(10)
-        .background(V2DeskPalette.color(.rail, scheme: colorScheme))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-}
-
-private struct V2MacArchiveCard: View {
-    let text: String
-    let label: String
-    var stale = false
-    @Environment(\.colorScheme) private var colorScheme
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(text).font(V2DeskType.prose(12)).lineSpacing(5).foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
-            Text(label).font(V2DeskType.control(10)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: editor.currentChapter?.id) {
+            if sync.networkActionsAvailable, editor.currentChapter != nil { await editor.loadReaderBackground() }
         }
-        .padding(11).background(V2DeskPalette.color(.manuscriptPaper, scheme: colorScheme))
-        .opacity(stale ? 0.58 : 1)
-        .overlay { RoundedRectangle(cornerRadius: 7).stroke(V2DeskPalette.color(.line, scheme: colorScheme)) }
+    }
+
+    private func refreshBackground() {
+        let chapterID = editor.currentChapter?.id
+        let sessionID = editor.editingSessionID
+        Task {
+            guard editor.currentChapter?.id == chapterID, editor.editingSessionID == sessionID else { return }
+            await editor.refreshReaderBackground()
+        }
+    }
+
+    private func cancelBackgroundRefresh() {
+        let chapterID = editor.currentChapter?.id
+        let sessionID = editor.editingSessionID
+        Task {
+            guard editor.currentChapter?.id == chapterID, editor.editingSessionID == sessionID,
+                  editor.taskKind == "reader" else { return }
+            _ = await editor.cancelWriting()
+        }
+    }
+
+    @ViewBuilder private func legacyArchive(_ archive: ChapterArchive) -> some View {
+        if !archive.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !archive.facts.isEmpty
+            || archive.inactivePreview != nil || !archive.attentionDiagnostics.isEmpty {
+            DisclosureGroup("旧归档资料") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if !archive.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(archive.summary) }
+                    ForEach(archive.facts) { Text($0.text) }
+                    if let preview = archive.inactivePreview, !preview.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("旧版摘要 · 仅供查阅").foregroundStyle(.secondary)
+                        Text(preview.summary)
+                    }
+                    ForEach(archive.attentionDiagnostics) { item in
+                        DisclosureGroup(ArchiveDiagnosticPresentation.title(for: item)) {
+                            Text(item.message)
+                            ForEach(Array(item.variants.enumerated()), id: \.offset) { _, variant in
+                                Text(ArchiveDiagnosticPresentation.variantLabel(variant))
+                            }
+                        }
+                    }
+                }
+                .font(V2DeskType.prose(12))
+                .textSelection(.enabled)
+                .padding(.top, 7)
+            }
+            .font(V2DeskType.control(12, weight: .medium))
+        }
     }
 }

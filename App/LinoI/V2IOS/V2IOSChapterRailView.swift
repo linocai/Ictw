@@ -128,41 +128,17 @@ private struct V2IOSChapterRailRow: View {
         HStack(spacing: 10) {
             V2DeskStatusMark(marker: marker, diameter: 7)
             Text("\(chapter.index)").font(V2DeskType.chapterNumber(13)).foregroundStyle(V2DeskPalette.color(.tertiaryInk, scheme: colorScheme)).frame(width: 20, alignment: .trailing)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(chapter.title.v2IOSTrimmed.isEmpty ? "第 \(chapter.index) 章" : chapter.title)
-                    .font(V2DeskType.control(13.5, weight: chapter.status == "finalized" ? .regular : .medium))
-                    .lineLimit(1)
-                if let label = archiveRailState.label {
-                    Text(label).font(V2DeskType.control(10.5)).foregroundStyle(Color.secondary)
-                }
-            }
+            Text(chapter.title.v2IOSTrimmed.isEmpty ? "第 \(chapter.index) 章" : chapter.title)
+                .font(V2DeskType.control(13.5, weight: chapter.status == "finalized" ? .regular : .medium))
+                .lineLimit(1)
             Spacer()
-            if archiveRailState == .attention {
-                Text("待处理").font(V2DeskType.control(10.5)).foregroundStyle(V2DeskPalette.color(.tertiaryInk, scheme: colorScheme))
-            }
         }
         .padding(.vertical, 11)
         .contentShape(Rectangle())
-        .overlay {
-            if archiveRailState == .attention {
-                V2IOSStripedSurface().opacity(0.32)
-            }
-        }
     }
 
     private var marker: V2DeskMarker {
-        if chapter.status == "finalized" { return .confirmed }
-        if archiveRailState == .attention { return .unreliable }
-        return .notYetHappened
-    }
-
-    private var archiveRailState: ChapterArchiveRailState {
-        ChapterArchiveRailState.resolve(
-            status: chapter.archiveStatus, canRetry: chapter.archiveCanRetry,
-            effectiveStatus: chapter.archiveEffectiveStatus,
-            latestAttemptStatus: chapter.archiveLatestAttemptStatus,
-            stateUncertaintyCount: chapter.archiveStateUncertaintyCount
-        )
+        chapter.status == "finalized" ? .confirmed : .notYetHappened
     }
 }
 

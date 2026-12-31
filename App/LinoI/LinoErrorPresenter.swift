@@ -56,11 +56,19 @@ enum LinoErrorPresenter {
             rawDetail: context?.upstreamReason ?? context?.blockReason,
             suggestion: nil,
             code: code,
-            stageOverride: context?.failureStage.map { stageLabel($0) ?? "任务状态" }
+            stageOverride: context?.failureStage.map {
+                if $0 == "selecting_memory", context?.agentRole == "reader" || status.kind == "reader" {
+                    return "整理前文背景"
+                }
+                return stageLabel($0) ?? "任务状态"
+            }
         )
+        let manuscriptState = context?.manuscriptState
+            ?? (status.checkerTarget == "visible_draft" && status.chapter != nil ? "visible_draft" : nil)
+            ?? (status.kind == "extract" && (status.chapter ?? chapter)?.status == "finalized" ? "accepted" : nil)
         let message = failureDetail(
             base: base,
-            manuscriptState: context?.manuscriptState ?? (status.kind == "extract" && (status.chapter ?? chapter)?.status == "finalized" ? "accepted" : nil),
+            manuscriptState: manuscriptState,
             operation: status.kind,
             action: jobRecovery(for: status, chapter: chapter),
             identifier: status.jobId
@@ -191,6 +199,8 @@ enum LinoErrorPresenter {
             "llm_profile_not_configured",
             "llm_profile_missing",
             "api_key_undecryptable",
+            "reader_thinking_not_supported",
+            "llm_context_length_exceeded",
         ].contains(code) || (code?.hasSuffix("_thinking_not_disableable") == true)
     }
 
@@ -246,10 +256,10 @@ enum LinoErrorPresenter {
     private static func stageLabel(_ stage: String?) -> String? {
         switch stage {
         case "preflight": return "任务准备"
-        case "selecting_memory": return "选记忆"
+        case "selecting_memory": return "整理前文背景"
         case "writing": return "写正文"
         case "validating": return "正文程序校验"
-        case "checking": return "Bible 检查"
+        case "checking": return "本章审稿"
         case "accepting": return "接受正文"
         case "extracting": return "整理记忆"
         case "persisting": return "保存结果"
@@ -261,6 +271,7 @@ enum LinoErrorPresenter {
         let state: String
         switch manuscriptState {
         case "unchanged": state = "当前正文未被替换"
+        case "visible_draft", "visible_draft_retained", "draft_ready": state = "当前正文已保留"
         case "generated_candidate_retained": state = "生成稿已保留，当前正文未被替换"
         case "accepted":
             switch operation {
@@ -280,17 +291,12 @@ enum LinoErrorPresenter {
 
     private static func jobRecovery(for status: WriteJobStatus, chapter: Chapter?) -> String {
         if status.outcomeCurrent != true { return "刷新当前任务状态，确认这条失败是否仍适用" }
-        if status.canRetryChecker, status.checkerTarget == "generated_candidate" {
-            return "请重试检查生成稿"
-        }
-        if status.kind == "check", status.checkerTarget == "visible_draft" {
+        if status.errorCode == "reader_background_required" { return "请先刷新本章背景，再复查当前正文" }
+        if status.checkerTarget == "visible_draft" {
             return "请重新复查当前正文"
         }
-        if status.kind == "extract" {
-            return (status.chapter ?? chapter)?.archive?.canRetry == true
-                ? "可直接在本章点击「重试整理」，无需再次检查 Bible"
-                : "刷新本章归档状态，确认可重试后再操作"
-        }
+        if status.kind == "reader" { return "打开本章背景，处理原因后可重新刷新" }
+        if status.kind == "extract" { return "可在本章背景查看已有的历史资料" }
         if status.kind == "write", ChapterJobFailureStage.resolve(status) != nil {
             return "按本章提示处理原因后，可重新生成"
         }
@@ -394,7 +400,7 @@ enum LinoErrorPresenter {
         if let modelName, !modelName.isEmpty {
             text += "（\(modelName)）"
         }
-        text += reason
+        text += " · " + reason
         if let rawDetail, !rawDetail.isEmpty {
             text += "：\(rawDetail)"
         }
@@ -410,8 +416,9 @@ enum LinoErrorPresenter {
     private static func sectionLabel(for agentRole: String?) -> String {
         switch agentRole {
         case "memory_selector": return "选记忆"
+        case "reader": return "整理前文背景"
         case "writer": return "写正文"
-        case "checker": return "Bible 检查"
+        case "checker": return "本章审稿"
         case "reviser": return "旧版任务记录"
         case "extractor": return "提取归档"
         case "inspiration_creator": return "灵感创造师"
@@ -433,9 +440,9 @@ enum LinoErrorPresenter {
     private static func interruptedSuggestion(for status: WriteJobStatus) -> String {
         switch ChapterJobFailureStage.resolve(status) {
         case .extraction:
-            return "请重新整理记忆"
+            return "可在本章背景查看已有的历史资料"
         case .bibleChecking:
-            return status.checkerTarget == "visible_draft" ? "请重新复查" : "请重试检查生成稿"
+            return status.checkerTarget == "visible_draft" ? "请重新复查" : "请刷新当前章节后继续"
         case .memorySelection, .drafting, .deterministicValidation:
             return "请重新生成"
         case .completed, .acceptance, .none:
@@ -474,6 +481,14 @@ enum LinoErrorPresenter {
     /// completeness before shipping — see PROJECT_PLAN.md v1.2.3 块 B.
     private static func tableEntry(for code: String) -> Entry? {
         switch code {
+        case "reader_background_required":
+            return Entry(reason: "当前缺少适用的前文背景", suggestion: "请先在「本章背景」刷新，再复查正文")
+        case "reader_history_incomplete":
+            return Entry(reason: "Reader 未能完整取得前文定稿", suggestion: "请核对前文后刷新本章背景")
+        case "llm_context_length_exceeded":
+            return Entry(reason: "全部前文原文超出模型容量", suggestion: "请为 Reader 配置能完整容纳前文的模型")
+        case "reader_thinking_not_supported":
+            return Entry(reason: "当前 Reader 模型不支持深度思考", suggestion: "请在模型设置里选择支持深度思考的模型")
         // LLM / 上游（Agent 环节，agentRole 通常随 errorContext 一起到）
         case "llm_upstream_rejected":
             return Entry(reason: "上游拒绝了这次请求", suggestion: "请检查模型 Profile 配置，或稍后重试")
@@ -488,7 +503,7 @@ enum LinoErrorPresenter {
         case "llm_invalid_response":
             return Entry(reason: "上游返回的数据无法解析", suggestion: "请稍后重试；若持续出现，请联系模型服务商")
         case "llm_output_truncated":
-            return Entry(reason: "模型输出被截断，本次任务未完成", suggestion: "请重试失败的环节；若正文已接受，只需重新整理记忆")
+            return Entry(reason: "模型输出被截断，本次任务未完成", suggestion: "请重试失败的环节")
         case "llm_transport":
             return Entry(reason: "连接模型服务失败", suggestion: "请检查网络后重试")
         case "llm_upstream_error":

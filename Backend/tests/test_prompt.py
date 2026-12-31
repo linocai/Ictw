@@ -85,8 +85,9 @@ def test_writer_prompt_order_and_character_card_excludes_storyline(client, auth_
     assert "旧故事线" not in text
     assert text.count("# 世界观") == 1
     system = compose_system_prompt("writer", DEFAULT_PERSONAS["writer"])
-    assert "以作者实际填写的 Bible 为本章剧情依据" in system
-    assert "包括互动、场景衔接、局部波折和渐进变化" in system
+    assert "以作者实际填写的 Bible 为本章任务" in system
+    assert "沿当前情节横向充分展开" in system
+    assert "让局部波折与渐进变化服务于本章任务" in system
     assert "# 最终执行契约" not in text
     assert "至少 4000 个去空白字符" in text
     assert "冷静" not in text

@@ -13,6 +13,7 @@ from app.services.model_capabilities import (
     requires_bounded_non_thinking,
     resolve_capabilities,
     sanitized_temperature,
+    supports_reader_thinking,
 )
 
 
@@ -24,6 +25,11 @@ class LLMConfigurationError(Exception):
         self.code = code
         self.agent_role = agent_role
         self.message = "该 Agent 尚未完成可用模型配置"
+        if agent_role == "reader":
+            self.message = {
+                "api_key_undecryptable": "Reader 模型密钥无法解密，请重新填写",
+                "reader_thinking_not_supported": "当前模型不支持 Reader 深度思考，请选择支持的模型",
+            }.get(code, "请为 Reader 配置支持深度思考的模型，或检查当前 Writer 模型设置")
 
 
 def resolve_model_binding(db: Session, agent_role: str, *, book_id: str | None = None):
@@ -44,15 +50,53 @@ def resolve_model_binding(db: Session, agent_role: str, *, book_id: str | None =
     return global_binding, "global"
 
 
-def build_llm_client(db: Session, agent_role: str, *, book_id: str | None = None) -> OpenAICompatibleClient:
-    binding, _source = resolve_model_binding(db, agent_role, book_id=book_id)
-    if binding is None or binding.llm_profile_id is None:
-        raise LLMConfigurationError("llm_profile_not_configured", agent_role)
-    profile = db.get(LLMProfile, binding.llm_profile_id)
+def resolve_reader_binding(
+    db: Session, *, book_id: str | None = None,
+) -> tuple[AgentModelBinding | BookAgentModelBinding, LLMProfile | None, str]:
+    binding, source = resolve_model_binding(db, "reader", book_id=book_id)
+    if binding is None:
+        binding = AgentModelBinding(agent_role="reader")
+    if binding.llm_profile_id is not None:
+        return binding, db.get(LLMProfile, binding.llm_profile_id), source
+
+    # Only inherit the effective Writer's provider. Reader settings remain
+    # independent, and an unrelated profile must never receive book content.
+    writer, _ = resolve_model_binding(db, "writer", book_id=book_id)
+    profile = db.get(LLMProfile, writer.llm_profile_id) if writer and writer.llm_profile_id else None
+    return binding, profile, "default"
+
+
+def reader_model_identity(db: Session, *, book_id: str) -> dict[str, object]:
+    """Identify the Reader configuration without decrypting or returning its credential."""
+    binding, profile, _ = resolve_reader_binding(db, book_id=book_id)
     if profile is None:
-        raise LLMConfigurationError("llm_profile_missing", agent_role)
+        return {"profile_id": None}
+    capabilities = resolve_capabilities(profile.model_name, profile.base_url)
+    thinking, effort = effective_binding_settings(binding, profile)
+    return {
+        "profile_id": profile.id,
+        "profile_revision": profile.content_revision,
+        "model_name": profile.model_name,
+        "capability_family": capabilities.family,
+        "thinking_enabled": thinking,
+        "reasoning_effort": effort,
+        "temperature": sanitized_temperature(binding.temperature, thinking, capabilities) if thinking else None,
+    }
+
+
+def build_llm_client(db: Session, agent_role: str, *, book_id: str | None = None) -> OpenAICompatibleClient:
+    if agent_role == "reader":
+        binding, profile, _ = resolve_reader_binding(db, book_id=book_id)
+    else:
+        binding, _ = resolve_model_binding(db, agent_role, book_id=book_id)
+        profile = db.get(LLMProfile, binding.llm_profile_id) if binding and binding.llm_profile_id else None
+    if profile is None:
+        code = "llm_profile_missing" if binding and binding.llm_profile_id else "llm_profile_not_configured"
+        raise LLMConfigurationError(code, agent_role)
     thinking_enabled, reasoning_effort = effective_binding_settings(binding, profile)
     capabilities = resolve_capabilities(profile.model_name, profile.base_url)
+    if agent_role == "reader" and not supports_reader_thinking(capabilities):
+        raise LLMConfigurationError("reader_thinking_not_supported", agent_role)
     # Extraction and synchronous inspiration generation are bounded work.  They
     # must preserve their output/request window instead of spending it on
     # provider thinking tokens.
@@ -87,6 +131,10 @@ def _chapter_client(db: Session, chapter_id: str, role: str):
 
 def get_writer_client(chapter_id: str, db: Session = Depends(get_db)):
     return _chapter_client(db, chapter_id, "writer")
+
+
+def get_reader_client(chapter_id: str, db: Session = Depends(get_db)):
+    return _chapter_client(db, chapter_id, "reader")
 
 
 def get_memory_selector_client(chapter_id: str, db: Session = Depends(get_db)):

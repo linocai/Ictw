@@ -140,6 +140,7 @@ class LLMProfileRead(ORMModel):
 class AgentModelBindingRead(ORMModel):
     agent_role: str
     llm_profile_id: str | None
+    effective_llm_profile_id: str | None = None
     thinking_enabled: bool | None
     reasoning_effort: str | None
     temperature: float | None

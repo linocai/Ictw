@@ -652,7 +652,7 @@ private struct V2MacModelSettings: View {
     @State private var addProfile = false
     @State private var editingProfile: LLMProfile?
     @Environment(\.colorScheme) private var colorScheme
-    private let roles = ["memory_selector", "writer", "checker", "extractor", "inspiration_creator"]
+    private let roles = ["reader", "writer", "checker", "inspiration_creator"]
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             V2MacDeskSectionLabel(text: "模型")
@@ -691,25 +691,54 @@ private struct V2MacModelSettings: View {
 private struct V2MacBindingRow: View {
     @EnvironmentObject private var agents: AgentSettingsStore
     let role: String
+    @State private var savingReaderEffort = false
     @Environment(\.colorScheme) private var colorScheme
     private var binding: AgentBinding? { agents.bindings.first { $0.agentRole == role } }
     private var selected: Binding<String> {
         Binding(get: { binding?.llmProfileId ?? "" }, set: { value in Task { await agents.bind(role: role, profileId: value.isEmpty ? nil : value) } })
+    }
+    private var readerEffort: Binding<String> {
+        Binding(get: { binding?.reasoningEffort ?? "" }, set: { value in
+            guard !savingReaderEffort else { return }
+            savingReaderEffort = true
+            Task {
+                await agents.configureThinking(role: role, enabled: true, effort: value.isEmpty ? nil : value)
+                savingReaderEffort = false
+            }
+        })
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(role.v2AgentLabel).font(V2DeskType.control(12.5, weight: .medium))
-                    if role == "extractor" || role == "inspiration_creator" { Text("深度思考 · 不可用").font(V2DeskType.control(10.5)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme)) }
+                    if role == "inspiration_creator" { Text("深度思考 · 不可用").font(V2DeskType.control(10.5)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme)) }
                 }
                 Spacer()
                 Picker(role, selection: selected) {
-                    Text("未绑定").tag("")
+                    Text(role == "reader" ? "自动选择" : "未绑定").tag("")
                     ForEach(agents.profiles) { profile in Text(profile.name).tag(profile.id) }
                 }
                 .labelsHidden().pickerStyle(.menu).frame(width: 150)
-                .disabled(agents.qualityPrioritySavingRoles.contains(role))
+                .disabled(agents.qualityPrioritySavingRoles.contains(role) || savingReaderEffort)
+            }
+            if role == "reader", let binding {
+                if let id = binding.effectiveLLMProfileId, let profile = agents.profiles.first(where: { $0.id == id }) {
+                    Text("实际模型：\(profile.name) · \(profile.modelName)")
+                        .font(V2DeskType.control(11.5)).foregroundStyle(.secondary)
+                    Text(binding.reasoningStateLabel)
+                        .font(V2DeskType.control(11.5)).foregroundStyle(.secondary)
+                    if !binding.capabilities.reasoningEffortLevels.isEmpty {
+                        Picker("思考强度", selection: readerEffort) {
+                            Text("最高可用档").tag("")
+                            ForEach(binding.capabilities.reasoningEffortLevels, id: \.self) { Text($0).tag($0) }
+                        }
+                        .disabled(savingReaderEffort || !agents.sync.networkActionsAvailable)
+                    }
+                } else {
+                    Text("请选择支持深度思考的模型。")
+                        .font(V2DeskType.control(11.5)).foregroundStyle(.secondary)
+                }
             }
             if QualityPriorityPreset.supports(role: role) {
                 V2QualityPriorityControl(
@@ -739,7 +768,7 @@ private struct V2MacBookModelSettings: View {
     @State private var loadFailed = false
     @State private var confirmRestore = false
     @Environment(\.colorScheme) private var colorScheme
-    private let roles = ["memory_selector", "writer", "checker", "extractor", "inspiration_creator"]
+    private let roles = ["reader", "writer", "checker", "inspiration_creator"]
 
     private var row: BookAgentModelBinding? {
         guard session.currentBook?.id == bookID, agents.bookModelBindingsBookID == bookID else { return nil }
@@ -797,19 +826,26 @@ private struct V2MacBookModelSettings: View {
                 Spacer()
                 Text("实际：\(effectiveName)").font(V2DeskType.control(11.5)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme)).lineLimit(1)
             }
+            if let active = row?.effectiveBinding, let enabled = active.effectiveThinkingEnabled {
+                let effort = active.effectiveReasoningEffort.map { " · \($0)" } ?? ""
+                Text(enabled ? "当前推理：开启\(effort)" : "当前推理：关闭")
+                    .font(V2DeskType.control(11.5)).foregroundStyle(.secondary)
+            }
             VStack(alignment: .leading, spacing: 10) {
                 Picker("模型", selection: selectedProfile) {
                     Text("请选择模型").tag("")
                     ForEach(agents.profiles) { profile in Text("\(profile.name) · \(profile.modelName)").tag(profile.id) }
                 }
-                Toggle("深度思考", isOn: thinking).disabled(!draft.thinkingAdjustable)
+                if selectedRole != "reader" {
+                    Toggle("深度思考", isOn: thinking).disabled(!draft.thinkingAdjustable)
+                }
                 if QualityPriorityPreset.supports(role: selectedRole) {
                     V2QualityPriorityControl(preset: draft.qualityPriority) { draft.applyQualityPriority() }
                 }
                 if let explanation = draft.thinkingExplanation { Text(explanation).font(.footnote).foregroundStyle(.secondary) }
                 if !draft.effortLevels.isEmpty {
                     Picker("思考强度", selection: $draft.effort) {
-                        Text("模型默认").tag("")
+                        Text(selectedRole == "reader" ? "最高可用档" : "模型默认").tag("")
                         ForEach(draft.effortLevels, id: \.self) { Text($0).tag($0) }
                     }.disabled(!draft.effortAdjustable)
                 }
@@ -996,7 +1032,7 @@ private struct V2MacPersonaSettings: View {
     @State private var initialized = false
     @State private var resetBookConfirmation = false
     @Environment(\.colorScheme) private var colorScheme
-    private let roles = ["memory_selector", "writer", "checker", "extractor", "inspiration_creator"]
+    private let roles = ["reader", "writer", "checker", "inspiration_creator"]
     private var bookPersona: BookAgentPersona? {
         guard bookID != nil, agents.bookPersonasBookID == bookID else { return nil }
         return agents.bookPersonas.first { $0.agentRole == selectedRole }
@@ -1019,7 +1055,7 @@ private struct V2MacPersonaSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             V2MacDeskSectionLabel(text: "人格")
-            Text("五个角色可继承全局人格，或只为当前书覆盖。模型与程序协议不在这里改变。")
+            Text("各角色默认使用全局人格，也可为当前书单独设置。")
                 .font(V2DeskType.control(12)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
             Picker("角色", selection: $selectedRole) { ForEach(roles, id: \.self) { Text($0.v2AgentLabel).tag($0) } }
                 .pickerStyle(.segmented)

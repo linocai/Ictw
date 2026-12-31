@@ -27,6 +27,9 @@ _BLOCK_REASONS = {
     "blocked": "BLOCKED",
 }
 _UPSTREAM_REASONS = {
+    "context_length_exceeded": "context_length_exceeded",
+    "prompt_too_long": "context_length_exceeded",
+    "input_too_long": "context_length_exceeded",
     "content_policy_violation": "content_policy",
     "content_policy": "content_policy",
     "invalid_request_error": "invalid_request",
@@ -57,6 +60,10 @@ def safe_block_reason(value: Any) -> str | None:
 
 def safe_upstream_reason(value: Any) -> str | None:
     return _UPSTREAM_REASONS.get(_normalized(value) or "")
+
+
+def token_count(value: Any) -> int | None:
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
 
 class LLMClient(Protocol):

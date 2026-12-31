@@ -90,6 +90,7 @@ struct AgentBinding: Codable, Identifiable, Hashable, Sendable {
     var id: String { agentRole }
     var agentRole: String
     var llmProfileId: String?
+    var effectiveLLMProfileId: String?
     var thinkingEnabled: Bool?
     var reasoningEffort: String?
     var temperature: Double?
@@ -103,6 +104,7 @@ struct AgentBinding: Codable, Identifiable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case agentRole = "agent_role"
         case llmProfileId = "llm_profile_id"
+        case effectiveLLMProfileId = "effective_llm_profile_id"
         case thinkingEnabled = "thinking_enabled"
         case reasoningEffort = "reasoning_effort"
         case temperature
@@ -118,6 +120,9 @@ struct AgentBinding: Codable, Identifiable, Hashable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         agentRole = try container.decode(String.self, forKey: .agentRole)
         llmProfileId = try container.decodeIfPresent(String.self, forKey: .llmProfileId)
+        effectiveLLMProfileId = container.contains(.effectiveLLMProfileId)
+            ? try container.decodeIfPresent(String.self, forKey: .effectiveLLMProfileId)
+            : llmProfileId
         thinkingEnabled = try container.decodeIfPresent(Bool.self, forKey: .thinkingEnabled)
         reasoningEffort = try container.decodeIfPresent(String.self, forKey: .reasoningEffort)
         temperature = try container.decodeIfPresent(Double.self, forKey: .temperature)
@@ -221,9 +226,10 @@ struct BookModelSettingsDraft {
     var bounded: Bool { role == "extractor" || role == "inspiration_creator" }
     var thinkingEnabled: Bool {
         guard !bounded, let capabilities else { return false }
+        if role == "reader" { return capabilities.thinkingRequired || capabilities.thinkingToggleSupported }
         return capabilities.thinkingRequired || (capabilities.thinkingToggleSupported && (thinking ?? true))
     }
-    var thinkingAdjustable: Bool { !bounded && capabilities?.thinkingToggleSupported == true }
+    var thinkingAdjustable: Bool { role != "reader" && !bounded && capabilities?.thinkingToggleSupported == true }
     var effortLevels: [String] { bounded ? [] : capabilities?.reasoningEffortLevels ?? [] }
     var effortAdjustable: Bool { thinkingEnabled && !effortLevels.isEmpty }
     var temperatureAdjustable: Bool {
@@ -234,10 +240,12 @@ struct BookModelSettingsDraft {
         if !profileExists { return "请选择一个可用模型。" }
         if capabilities == nil { return "模型能力资料未载入，请重新加载；若仍不可用，请先更新后端。" }
         if bounded && capabilities?.thinkingCanDisable != true { return "这个角色需要支持关闭深度思考的模型，请更换模型。" }
+        if role == "reader" && !thinkingEnabled { return "Reader 需要支持深度思考的模型，请更换模型。" }
         return nil
     }
     var thinkingExplanation: String? {
         if bounded { return "这个角色的深度思考由服务端固定关闭。" }
+        if role == "reader", thinkingEnabled { return "Reader 使用深度思考，默认选择模型支持的最高档。" }
         if capabilities?.thinkingRequired == true { return "这个模型始终开启深度思考，可调整支持的思考强度。" }
         if capabilities != nil && !thinkingAdjustable { return "这个模型未声明可调的深度思考选项。" }
         return nil

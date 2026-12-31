@@ -118,32 +118,16 @@ private struct V2IOSBookShelfRow: View {
                     .foregroundStyle(V2DeskPalette.color(.tertiaryInk, scheme: colorScheme))
             }
             Spacer(minLength: 8)
-            shelfHealth
+            Text(BookUpdatedAtPresentation.label(book.updatedAt))
+                .font(V2DeskType.control(11))
+                .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
+                .lineLimit(1)
         }
         .padding(.vertical, 10)
         .contentShape(Rectangle())
         .background(isCurrent ? V2DeskPalette.color(.manuscriptPaper, scheme: colorScheme) : .clear)
     }
 
-    @ViewBuilder private var shelfHealth: some View {
-        if book.archiveAttentionCount > 0 {
-            HStack(spacing: 5) {
-                V2DeskStatusMark(marker: .unreliable, diameter: 7)
-                Text("\(book.archiveAttentionCount) 章记忆待重整")
-            }
-            .font(V2DeskType.control(11))
-            .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-        } else if book.archivePendingCount > 0 {
-            Text("正在整理记忆")
-                .font(V2DeskType.control(11))
-                .foregroundStyle(V2DeskPalette.color(.accent, scheme: colorScheme))
-        } else {
-            Text(BookUpdatedAtPresentation.label(book.updatedAt))
-                .font(V2DeskType.control(11))
-                .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                .lineLimit(1)
-        }
-    }
 }
 
 private struct V2IOSFirstStartView: View {

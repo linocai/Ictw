@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.llm.base import LLMError
+from app.llm.factory import resolve_reader_binding
 from app.llm.openai_compatible import OpenAICompatibleClient
 from app.models import AgentModelBinding, AgentPersona, BookAgentModelBinding, LLMProfile
 from app.schemas.settings import (
@@ -21,20 +22,25 @@ from app.schemas.settings import (
 from app.services.crypto import SecretUndecryptable, decrypt_secret, encrypt_secret
 from app.services.model_capabilities import (
     effective_binding_settings,
+    reader_binding_preferences,
     requires_bounded_non_thinking,
     resolve_capabilities,
     sanitized_settings,
     sanitized_temperature,
+    supports_reader_thinking,
     temperature_sendable,
 )
-from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, PROGRAM_PROTOCOLS
+from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, settings_program_protocol
 from app.services.content_revisions import bump_content_revision, require_matching_revision
 
 router = APIRouter(tags=["settings"])
 
 
 def _binding_response(binding: AgentModelBinding, db: Session) -> dict[str, object]:
-    profile = db.get(LLMProfile, binding.llm_profile_id) if binding.llm_profile_id else None
+    if binding.agent_role == "reader":
+        _, profile, _ = resolve_reader_binding(db)
+    else:
+        profile = db.get(LLMProfile, binding.llm_profile_id) if binding.llm_profile_id else None
     capabilities = resolve_capabilities(
         profile.model_name if profile else None,
         profile.base_url if profile else None,
@@ -50,16 +56,21 @@ def _binding_response(binding: AgentModelBinding, db: Session) -> dict[str, obje
         # instead of a stale pre-upgrade user preference.
         configured_thinking, configured_effort = False, None
         effective_thinking, effective_effort = False, None
-    adjustable = profile is not None and temperature_sendable(effective_thinking, capabilities)
+    available = profile is not None and (binding.agent_role != "reader" or supports_reader_thinking(capabilities))
+    adjustable = available and temperature_sendable(effective_thinking, capabilities)
     return {
         "agent_role": binding.agent_role,
         "llm_profile_id": binding.llm_profile_id,
+        "effective_llm_profile_id": profile.id if available else None,
         "thinking_enabled": configured_thinking,
         "reasoning_effort": configured_effort,
         "temperature": binding.temperature,
         "effective_thinking_enabled": effective_thinking,
         "effective_reasoning_effort": effective_effort,
-        "effective_temperature": sanitized_temperature(binding.temperature, effective_thinking, capabilities),
+        "effective_temperature": (
+            sanitized_temperature(binding.temperature, effective_thinking, capabilities)
+            if binding.agent_role != "reader" or available else None
+        ),
         "temperature_adjustable": adjustable,
         "capabilities": capabilities.as_dict(),
         "updated_at": binding.updated_at,
@@ -76,6 +87,10 @@ def _sanitize_profile_bindings(db: Session, profile: LLMProfile) -> None:
         select(BookAgentModelBinding).where(BookAgentModelBinding.llm_profile_id == profile.id)
     ).all())
     for binding in bindings:
+        if binding.agent_role == "reader":
+            # Runtime filters preferences against the model in use, including
+            # an inherited Writer profile that can change independently.
+            continue
         thinking, effort = sanitized_settings(
             binding.thinking_enabled,
             binding.reasoning_effort,
@@ -118,7 +133,7 @@ def _persona_response(role: str, persona: AgentPersona | None) -> dict[str, obje
         "system_prompt": editable_persona,
         "editable_persona": editable_persona,
         "default_persona": DEFAULT_PERSONAS[role],
-        "program_protocol": PROGRAM_PROTOCOLS[role],
+        "program_protocol": settings_program_protocol(role),
         "updated_at": persona.updated_at if persona is not None else None,
         "content_revision": persona.content_revision if persona is not None else 1,
     }
@@ -344,11 +359,39 @@ def patch_binding(
             raise HTTPException(status_code=404, detail="profile not found")
         binding.llm_profile_id = payload.llm_profile_id
 
-    profile = db.get(LLMProfile, binding.llm_profile_id) if binding.llm_profile_id else None
+    if agent_role == "reader" and binding.llm_profile_id is None:
+        _, profile, _ = resolve_reader_binding(db)
+    else:
+        profile = db.get(LLMProfile, binding.llm_profile_id) if binding.llm_profile_id else None
     capabilities = resolve_capabilities(
         profile.model_name if profile else None,
         profile.base_url if profile else None,
     )
+    if agent_role == "reader":
+        # The stored preference is independent of the Reader's mandatory
+        # thinking mode. Validate only explicit choices and drop incompatible
+        # carried-over settings when a profile selection changes.
+        reader_effort = payload.reasoning_effort if "reasoning_effort" in fields else (
+            binding.reasoning_effort if binding.reasoning_effort in capabilities.reasoning_effort_levels else None
+        )
+        reader_temperature = payload.temperature if "temperature" in fields else (
+            sanitized_temperature(binding.temperature, True, capabilities)
+            if supports_reader_thinking(capabilities) else None
+        )
+        try:
+            binding.reasoning_effort, binding.temperature = reader_binding_preferences(
+                payload.thinking_enabled, reader_effort, reader_temperature, capabilities,
+                selecting_profile=payload.llm_profile_id is not None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        binding.thinking_enabled = None
+        if not binding_created:
+            bump_content_revision(binding)
+        db.commit()
+        db.refresh(binding)
+        return _binding_response(binding, db)
+
     thinking, effort = binding.thinking_enabled, binding.reasoning_effort
     temperature = binding.temperature
     if "llm_profile_id" in fields:

@@ -24,7 +24,7 @@ from app.services.content_revisions import bump_content_revision
 # reads it back to confirm the running build. `EXPECTED_ALEMBIC_HEAD` is
 # asserted against the real migration head by the test suite, so it cannot
 # drift silently.
-APP_VERSION = "2.4.0"
+APP_VERSION = "3.0"
 EXPECTED_ALEMBIC_HEAD = "20261002_0016"
 logger = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 def _sop_request_stage(route: str, method: str) -> str:
     if method == "GET":
         return "unknown"
+    if "/background" in route:
+        return "selecting_memory"
     if "/accept" in route:
         return "accepting"
     if "/check" in route or "/checker/" in route:
@@ -63,8 +65,9 @@ def recover_interrupted_chapters(db) -> None:
     runs = db.scalars(select(JobRun).where(JobRun.phase.notin_(["done", "failed", "cancelled"]))).all()
     for run in runs:
         interrupted_phase = run.phase
+        v3 = (run.model_binding_snapshot or {}).get("protocol_version") == "production-input-v4"
         roles = {
-            "selecting_memory": "memory_selector", "writing": "writer",
+            "selecting_memory": "reader" if v3 else "memory_selector", "writing": "writer",
             "validating": "writer", "checking": "checker", "extracting": "extractor",
         }
         context = dict(run.error_context) if isinstance(run.error_context, dict) else {}
@@ -111,6 +114,9 @@ def recover_interrupted_chapters(db) -> None:
             context["manuscript_state"] = "unknown"
         elif chapter.status == "finalized":
             context["manuscript_state"] = "accepted"
+        elif v3 and interrupted_phase == "checking":
+            # 3.0 commits the visible draft before calling Checker.
+            context["manuscript_state"] = "visible_draft_retained"
         elif context["failure_stage"] == "checking" and run.candidate_id and isinstance(run.input_snapshot, dict) and isinstance(run.input_snapshot.get("draft"), dict) and run.input_snapshot["draft"].get("source") == "candidate" and db.get(ChapterDraftCandidate, run.candidate_id) is not None:
             context["manuscript_state"] = "generated_candidate_retained"
         else:

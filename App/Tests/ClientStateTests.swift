@@ -544,31 +544,30 @@ private func testInterruptedJobUsesRecordedPhase() throws {
     var hiddenChecker = visibleChecker
     hiddenChecker.checkerTarget = "generated_candidate"
     hiddenChecker.canRetryChecker = true
-    try expect(LinoErrorPresenter.present(jobFailure: hiddenChecker).message.contains("请重试检查生成稿"), "a hidden candidate Checker interruption must not misdirect the author to visible-draft recheck")
+    try expect(LinoErrorPresenter.present(jobFailure: hiddenChecker).message.contains("刷新当前任务状态"), "a historical hidden check must use read-only recovery")
 }
 
 private func testBuild72SafeCheckerReasonAndLocation() throws {
     let data = Data("""
         {"chapter_id":"synthetic-chapter","job_id":"synthetic-attempt-72", "outcome_current":true,
          "kind":"check","phase":"failed","error_code":"checker_invalid_response",
-         "error_message":"检查器结果无效，尚未形成结论", "checker_target":"generated_candidate",
-         "can_retry_checker":true,
+         "error_message":"检查器结果无效，尚未形成结论", "checker_target":"visible_draft",
          "error_context":{"agent_role":"checker","reason_code":"draft_evidence_not_found",
-           "failure_stage":"checking","manuscript_state":"generated_candidate_retained"}}
+           "failure_stage":"checking","manuscript_state":"visible_draft"}}
         """.utf8)
     let status = try JSONDecoder.lino.decode(WriteJobStatus.self, from: data)
     let explanation = LinoErrorPresenter.present(jobFailure: status).message
     try expect(explanation.contains("引用的文字与正文原文不一致"), "known Checker evidence error must be specific")
     try expect(explanation.contains("这不代表文章违规"), "protocol failure must not become a story verdict")
-    try expect(explanation.contains("生成稿已保留，当前正文未被替换"), "candidate state must be explicit")
-    try expect(explanation.contains("请重试检查生成稿"), "recovery must use the existing checker-only route")
+    try expect(explanation.contains("当前正文已保留"), "the current manuscript state must be explicit")
+    try expect(explanation.contains("请重新复查"), "recovery must recheck the current draft")
     try expect(explanation.contains("服务端记录编号：synthetic-attempt-72"), "job identifier must survive presentation")
     try expect(ChapterJobFailureStage.resolve(status) == .bibleChecking, "reported stage must drive the task UI")
 
     var noPermission = status
-    noPermission.canRetryChecker = false
-    try expect(!LinoErrorPresenter.present(jobFailure: noPermission).message.contains("请重试检查生成稿"),
-        "a stale candidate must not offer a checker retry")
+    noPermission.outcomeCurrent = false
+    try expect(LinoErrorPresenter.present(jobFailure: noPermission).message.contains("刷新当前任务状态"),
+        "a stale review must first reconcile current task state")
     var old = status
     old.errorContext = nil
     old.jobId = nil
@@ -789,7 +788,7 @@ private func testRejectedCandidateKeepsSpecificCheckerReasonsSeparate() throws {
         chapter: try makeChapter(),
         writingPhase: .failed(code: status.errorCode, message: presented.message, stage: .bibleChecking)
     ))
-    try expect(failed.taskBanner?.text.hasPrefix("正文检查未通过") == true, "a Checker blocker must identify the actual failing stage")
+    try expect(failed.taskBanner?.text.hasPrefix("审稿未完成") == true, "a historical hidden check must retain its actual failing stage")
     try expect(failed.taskBanner?.detail == presented.message, "the persistent chapter banner must preserve complete reasons")
     try expect(presented.message.contains("新增了 Bible 未授权剧情"), "notification must retain the specific safe reason")
     try expect(!presented.message.contains("候选证据") && !presented.message.contains("Bible 证据"), "rejected manuscript evidence must never appear in a notification")
@@ -1115,7 +1114,6 @@ private func makeV2DeskSource(
     saveState: ChapterSaveState = .synced,
     connectionInterrupted: Bool = false,
     preflightAcceptanceMessage: String? = nil,
-    canRetryGeneratedCandidateChecker: Bool = false,
     checkerTarget: String? = nil,
     isLastChapterInBook: Bool = false
 ) -> V2DeskEditorSource {
@@ -1129,7 +1127,6 @@ private func makeV2DeskSource(
         saveState: saveState,
         connectionInterrupted: connectionInterrupted,
         preflightAcceptanceMessage: preflightAcceptanceMessage,
-        canRetryGeneratedCandidateChecker: canRetryGeneratedCandidateChecker,
         checkerTarget: checkerTarget,
         isLastChapterInBook: isLastChapterInBook
     )
@@ -1146,10 +1143,10 @@ private func checkerResult(_ verdict: String, issues: [CheckerIssue] = []) -> Ch
     )
 }
 
-private func testV2DeskUsesFixedThreeFacesAndOnePrimaryAction() throws {
+private func testV2DeskUsesFixedFourFacesAndOnePrimaryAction() throws {
     try expect(
-        V2DeskChapterFace.allCases == [.intent, .manuscript, .evidence],
-        "v2 chapter navigation must retain exactly intent, manuscript and evidence faces"
+        V2DeskChapterFace.allCases == [.intent, .manuscript, .background, .evidence],
+        "v2 chapter navigation must retain intent, manuscript, background and evidence faces"
     )
 
     let empty = V2DeskPresentation.make(makeV2DeskSource())
@@ -1183,7 +1180,7 @@ private func testV2DeskGenerationCancelAndFailurePreserveVisibleProse() throws {
     ))
     try expect(cancelled.primaryAction == .generate, "cancelled generation must allow a new generation")
     try expect(cancelled.taskBanner?.kind == .cancelled, "cancelled generation must remain author-visible")
-    try expect(cancelled.taskBanner?.text.contains("正文没有变化") == true, "cancellation must state that visible prose was preserved")
+    try expect(cancelled.taskBanner?.text.contains("当前正文已保留") == true, "cancellation must state that visible prose was preserved")
 
     let failed = V2DeskPresentation.make(makeV2DeskSource(
         chapter: chapter,
@@ -1191,24 +1188,12 @@ private func testV2DeskGenerationCancelAndFailurePreserveVisibleProse() throws {
     ))
     try expect(failed.chapterState == .failed, "a write failure must remain a failure state")
     try expect(failed.primaryAction == .retryGeneration, "a write failure must retry rather than expose a server-side alternative draft")
-    try expect(failed.taskBanner?.text.contains("正文没有变化") == true, "write failure must state that visible prose was preserved")
+    try expect(failed.taskBanner?.text.contains("当前正文已保留") == true, "write failure must state that visible prose was preserved")
 }
 
 private func testV2DeskCheckerRecoveryKeepsTheCorrectActionAndCopy() throws {
     var draft = try makeChapter()
     draft.draftText = "作者保留的正文。"
-
-    let hiddenUnavailable = V2DeskPresentation.make(makeV2DeskSource(
-        chapter: draft,
-        writingPhase: .failed(
-            code: "checker_invalid_response",
-            message: "检查协议未能确认",
-            stage: .bibleChecking
-        ),
-        canRetryGeneratedCandidateChecker: true
-    ))
-    try expect(hiddenUnavailable.primaryAction == .retryGeneratedCandidateChecker, "hidden candidate Checker failure must only retry that candidate check")
-    try expect(hiddenUnavailable.taskBanner?.text == "检查未能完成，生成稿已保留，当前正文未变", "hidden unavailable Checker failure must not claim a rejected candidate")
 
     let visibleCancelled = V2DeskPresentation.make(makeV2DeskSource(
         chapter: draft,
@@ -1359,9 +1344,9 @@ private func testAcceptanceFailureNeverRetriesGeneration() throws {
             stage: .acceptance
         )
     ))
-    try expect(checkerRequired.primaryAction == .rerunChecker, "a rejected accept must return to Checker, never rewrite the chapter")
-    try expect(checkerRequired.taskBanner?.text == "接受正文未完成，正文没有变化", "a rejected accept must say the manuscript remains a draft")
-    try expect(checkerRequired.taskBanner?.action == .rerunChecker, "Checker-required acceptance failure must provide only the recheck action")
+    try expect(checkerRequired.primaryAction == .acceptWithWarning, "a rejected accept must request explicit author confirmation")
+    try expect(checkerRequired.taskBanner?.text == "接受正文未完成", "a rejected accept must state that the operation did not finish")
+    try expect(checkerRequired.taskBanner?.action == .acceptWithWarning, "the action must keep the explicit acceptance warning")
 
     let preflight = V2DeskPresentation.make(makeV2DeskSource(
         chapter: chapter,
@@ -1433,7 +1418,7 @@ private func testV2DeskAcceptedArchiveIsolationAndAttention() throws {
     try expect(pending.primaryAction == .startNewChapter, "archive work must not replace the accepted chapter primary action")
     try expect(pending.primaryAction.title == "开始新一章", "accepted desk creation must not be labelled as reading navigation")
     try expect(pending.archive == .pending, "pending archive must remain independent from accepted prose")
-    try expect(pending.taskBanner?.kind == .archiving, "archive work must stay visible as a background fact")
+    try expect(pending.taskBanner == nil, "historical archive work must not guide the current chapter workflow")
 
     accepted.archive = ChapterArchive(
         status: "stale",
@@ -1503,7 +1488,7 @@ private func testV2DeskAcceptedArchiveIsolationAndAttention() throws {
     ))
     try expect(failedExtractorState.chapterState == .accepted && failedExtractorState.isBodyReadOnly, "an Extractor configuration failure must retain the accepted reader state")
     try expect(failedExtractorState.primaryAction == .startNewChapter, "an Extractor configuration failure must retain accepted chapter actions")
-    try expect(failedExtractorState.taskBanner?.kind == .archiveFailed && failedExtractorState.taskBanner?.action == .retryArchive, "archive failure must remain independently actionable in the banner")
+    try expect(failedExtractorState.taskBanner == nil, "historical archive failure must have no active recovery banner")
 }
 
 private func testV220ArchiveReadModelKeepsUsableFactsAndUnknownStateVisible() throws {
@@ -1547,7 +1532,7 @@ private func testV220ArchiveReadModelKeepsUsableFactsAndUnknownStateVisible() th
         throw TestFailure.assertion("usable memory with a latest failed attempt must not become a failed-only archive")
     }
     try expect(facts == 0 && gaps == 1 && detail?.contains("部分人物状态待整理") == true, "dual archive state must carry facts and the precise gap count")
-    try expect(snapshot.taskBanner?.action == .retryArchive, "dual archive state must retain an explicit recovery action")
+    try expect(snapshot.taskBanner == nil, "historical archive stays visible without prompting for a retry")
 
     // This mirrors the active-old/latest-failed wire: the top-level archive
     // error is absent, while the actionable explanation lives only in the
@@ -1811,10 +1796,10 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     let acceptedWithImpact = V2DeskRewriteConfirmation.message(isAccepted: true, affected: affected, previewUnavailable: false)
     try expect(
         acceptedWithImpact == """
-        这一章会回到可编辑状态，本章已整理的记忆立即作废。
+        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
         本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
-        新正文要先通过确定性校验与 Bible 检查才会替换当前正文；失败时当前正文原样保留。
-        第 4、6 章的记忆会被标为不再可靠，需要重新整理。
+        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
+        第 4、6 章的旧归档资料会标为失效。
         """,
         "accepted rewrite with downstream impact must list exact chapter numbers ascending by index"
     )
@@ -1822,9 +1807,9 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     let acceptedNoImpact = V2DeskRewriteConfirmation.message(isAccepted: true, affected: [], previewUnavailable: false)
     try expect(
         acceptedNoImpact == """
-        这一章会回到可编辑状态，本章已整理的记忆立即作废。
+        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
         本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
-        新正文要先通过确定性校验与 Bible 检查才会替换当前正文；失败时当前正文原样保留。
+        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         """,
         "accepted rewrite with a confirmed-empty impact must omit the fourth sentence entirely"
     )
@@ -1833,7 +1818,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     try expect(
         unaccepted == """
         本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
-        新正文要先通过确定性校验与 Bible 检查才会替换当前正文；失败时当前正文原样保留。
+        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         """,
         "an unaccepted draft has no acceptance to lose, so the reopen sentence must not appear"
     )
@@ -1841,17 +1826,17 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     let previewFailed = V2DeskRewriteConfirmation.message(isAccepted: true, affected: [], previewUnavailable: true)
     try expect(
         previewFailed == """
-        这一章会回到可编辑状态，本章已整理的记忆立即作废。
+        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
         本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
-        新正文要先通过确定性校验与 Bible 检查才会替换当前正文；失败时当前正文原样保留。
-        没能取到影响范围；这一章之后的章节记忆可能不再可靠。
+        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
+        没能取到影响范围；这一章之后的旧归档资料可能失效。
         """,
         "a failed preview must fall back to a conservative warning instead of silently claiming no impact"
     )
 
     try expect(V2DeskDeleteConfirmation.title == "删除这一章？", "delete confirmation must keep its exact dialog title")
     try expect(
-        V2DeskDeleteConfirmation.message == "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已经整理好的记忆，都会一起删除。此操作无法撤销。",
+        V2DeskDeleteConfirmation.message == "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。",
         "delete confirmation body must state everything it destroys and that it cannot be undone"
     )
 }
@@ -1865,23 +1850,23 @@ private func testV2DeskReopenConfirmationMessageCombinations() throws {
     ]
     try expect(
         V2DeskReopenConfirmation.message(affected: affected, previewUnavailable: false) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已整理的记忆立即作废。
-        第 4、6 章的记忆会被标为不再可靠，需要重新整理。
+        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
+        第 4、6 章的旧归档资料会标为失效。
         """,
         "reopen with downstream impact must list exact chapter numbers ascending by index"
     )
 
     try expect(
         V2DeskReopenConfirmation.message(affected: [], previewUnavailable: false) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已整理的记忆立即作废。
+        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
         """,
         "a confirmed-empty impact must not append any cascade sentence"
     )
 
     try expect(
         V2DeskReopenConfirmation.message(affected: [], previewUnavailable: true) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已整理的记忆立即作废。
-        没能取到影响范围；这一章之后的章节记忆可能不再可靠。
+        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
+        没能取到影响范围；这一章之后的旧归档资料可能失效。
         """,
         "a failed preview must fall back to the conservative warning rather than imply no impact"
     )
@@ -1953,7 +1938,7 @@ private func testAcceptanceAndExtractionPendingPresentation() throws {
 
     let extracting = V2DeskPresentation.make(makeV2DeskSource(chapter: chapter, writingPhase: .extracting))
     try expect(extracting.primaryAction == .none, "an active archive retry must not expose a second retry")
-    try expect(extracting.taskBanner?.kind == .archiving && extracting.taskBanner?.text == "正在整理这一章的记忆", "an active Extractor must override an old archive failure card")
+    try expect(extracting.taskBanner == nil, "an old Extractor job must not introduce a current workflow step")
 
     let unknownAccept = V2DeskPresentation.make(makeV2DeskSource(
         chapter: chapter,
@@ -2097,6 +2082,23 @@ private func testBookModelSettingsDraftCapabilitiesAndPayload() throws {
         try expect(bounded.payload == nil && bounded.blockingReason != nil, "model that cannot disable thinking must explain and block bounded save")
     }
 
+    var reader = BookModelSettingsDraft(role: "reader")
+    reader.selectProfile("deep", profiles: profiles, row: nil)
+    reader.thinking = false
+    try expect(reader.thinkingEnabled && !reader.thinkingAdjustable && reader.payload?.thinkingEnabled == true,
+        "Reader must always request deep thinking on a compatible model")
+    try expect(reader.effortLevels == ["high", "max"] && reader.payload?.reasoningEffort == nil,
+        "automatic Reader effort lets the server choose the highest supported level")
+    reader.effort = "high"
+    try expect(reader.payload?.reasoningEffort == "high", "Reader must preserve an explicit supported effort")
+    reader.selectProfile("unknown", profiles: profiles, row: nil)
+    try expect(reader.payload == nil && reader.blockingReason != nil, "Reader must block models without thinking")
+    let readerBinding = try JSONDecoder().decode(AgentBinding.self, from: Data(#"""
+        {"agent_role":"reader","llm_profile_id":"unknown","effective_llm_profile_id":null}
+        """#.utf8))
+    try expect(readerBinding.llmProfileId == "unknown" && readerBinding.effectiveLLMProfileId == nil,
+        "an explicitly unavailable Reader runtime model must remain distinct from the selected profile")
+
     let rowJSON: [String: Any] = ["agent_role": "writer", "source": "global", "effective_binding": [
         "llm_profile_id": "legacy", "thinking_enabled": NSNull(), "effective_thinking_enabled": true, "temperature": NSNull()
     ], "capabilities": ["thinking_toggle_supported": true, "thinking_can_disable": true,
@@ -2206,7 +2208,7 @@ private struct ClientStateTestRunner {
         try testArchiveRailUsesHealthNotSchema()
         try testFinalizedChapterEditingPolicy()
         try testBookPersonaResponseCannotCrossBook()
-        try testV2DeskUsesFixedThreeFacesAndOnePrimaryAction()
+        try testV2DeskUsesFixedFourFacesAndOnePrimaryAction()
         try testV2DeskGenerationCancelAndFailurePreserveVisibleProse()
         try testV2DeskCheckerRecoveryKeepsTheCorrectActionAndCopy()
         try testV2DeskCheckerCurrentStaleAndUnavailableStates()

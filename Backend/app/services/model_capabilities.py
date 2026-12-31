@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from app.models import AgentModelBinding, LLMProfile
+from app.models import AgentModelBinding, BookAgentModelBinding, LLMProfile
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,31 @@ def requires_bounded_non_thinking(agent_role: str) -> bool:
     return agent_role in BOUNDED_NON_THINKING_AGENT_ROLES
 
 
+def supports_reader_thinking(capabilities: ModelCapabilities) -> bool:
+    return capabilities.thinking_toggle_supported or capabilities.thinking_required
+
+
+def reader_binding_preferences(
+    thinking: bool | None,
+    effort: str | None,
+    temperature: float | None,
+    capabilities: ModelCapabilities,
+    *,
+    selecting_profile: bool,
+) -> tuple[str | None, float | None]:
+    if thinking is False:
+        raise ValueError("Reader 固定启用深度思考")
+    if (selecting_profile or effort is not None or temperature is not None) and not supports_reader_thinking(capabilities):
+        raise ValueError("Reader 需要绑定支持深度思考的模型")
+    if effort is not None and effort not in capabilities.reasoning_effort_levels:
+        raise ValueError("该思考强度不受当前模型支持")
+    if temperature is not None and not 0.0 <= temperature <= 2.0:
+        raise ValueError("temperature 需在 0.0～2.0 之间")
+    if temperature is not None and not temperature_sendable(True, capabilities):
+        raise ValueError("此模型在思考模式下不支持调整 temperature")
+    return effort, temperature
+
+
 def _normalized_model_name(model_name: str | None) -> str:
     return (model_name or "").strip().lower().replace("_", "-").replace(" ", "-")
 
@@ -112,12 +137,20 @@ def sanitized_settings(
 
 
 def effective_binding_settings(
-    binding: AgentModelBinding,
+    binding: AgentModelBinding | BookAgentModelBinding,
     profile: LLMProfile | None,
 ) -> tuple[bool | None, str | None]:
     if profile is None:
         return None, None
     capabilities = resolve_capabilities(profile.model_name, profile.base_url)
+    if binding.agent_role == "reader":
+        if not supports_reader_thinking(capabilities):
+            return None, None
+        levels = capabilities.reasoning_effort_levels
+        effort = binding.reasoning_effort
+        if effort not in levels:
+            effort = levels[-1] if levels else None
+        return True, effort
     thinking, effort = sanitized_settings(binding.thinking_enabled, binding.reasoning_effort, capabilities)
     if capabilities.thinking_required:
         thinking = True

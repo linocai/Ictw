@@ -138,7 +138,7 @@ func makeChapter() throws -> Chapter {
         }
         try expect(V2IOSChapterInteractionPolicy.blocksChapterMutation(phase: .idle, saving: true, checking: false), "Saving must block model/accept actions")
         try expect(V2IOSChapterInteractionPolicy.blocksChapterMutation(phase: .idle, saving: false, checking: true), "Checking must block competing save/rewrite")
-        for primary in [V2DeskPrimaryAction.generate, .retryGeneration, .rerunChecker, .retryGeneratedCandidateChecker, .accept] {
+        for primary in [V2DeskPrimaryAction.generate, .retryGeneration, .rerunChecker, .openReaderBackground, .accept] {
             try expect(V2IOSChapterInteractionPolicy.mergesPrimaryIntoRewrite(primary, hasDraft: true) == (primary == .generate || primary == .retryGeneration),
                 "Only generation with visible prose may merge into rewrite")
             try expect(!V2IOSChapterInteractionPolicy.mergesPrimaryIntoRewrite(primary, hasDraft: false), "An empty chapter must keep its original primary action")
@@ -150,11 +150,11 @@ func makeChapter() throws -> Chapter {
         for state in [ChapterSaveState.synced, .savingLocally, .savingRemotely] {
             try expect(V2IOSChapterInteractionPolicy.saveTitle(state: state, online: true) == nil, "Synced/saving states cannot invite duplicate saving")
         }
-        func snapshot(_ phase: ChapterWritingPhase, interrupted: Bool = false, target: String? = nil, retry: Bool = false) -> V2DeskSnapshot {
+        func snapshot(_ phase: ChapterWritingPhase, interrupted: Bool = false, target: String? = nil) -> V2DeskSnapshot {
             V2DeskPresentation.make(V2DeskEditorSource(chapter: editor.currentChapter, writingPhase: phase,
                 checkerResult: nil, checkerAppliesToVisibleDraft: false, checkerRefreshing: false,
                 staleCheckedSnapshot: nil, saveState: .synced, connectionInterrupted: interrupted,
-                canRetryGeneratedCandidateChecker: retry, checkerTarget: target, isLastChapterInBook: true))
+                checkerTarget: target, isLastChapterInBook: true))
         }
         let unknownAccept = snapshot(.accepting, interrupted: true)
         try expect(unknownAccept.primaryAction == .none && unknownAccept.taskBanner?.action == .refreshTaskStatus,
@@ -162,8 +162,8 @@ func makeChapter() throws -> Chapter {
         try expect(snapshot(.writing).primaryAction == .cancelGeneration, "Writing must retain cancellation")
         try expect(snapshot(.failed(code: "checker_unavailable", message: "failed", stage: .bibleChecking), target: "visible_draft").primaryAction == .rerunChecker,
             "Visible checker failure must keep rechecking current prose as primary")
-        try expect(snapshot(.failed(code: "checker_unavailable", message: "failed", stage: .bibleChecking), target: ChapterCheckerTarget.generatedCandidate, retry: true).primaryAction == .retryGeneratedCandidateChecker,
-            "Generated checker recovery must stay check-only")
+        try expect(snapshot(.failed(code: "reader_background_required", message: "failed", stage: .bibleChecking), target: "visible_draft").primaryAction == .openReaderBackground,
+            "Missing Reader context must lead to the background view")
         print("Build73 actual iOS coordinator and policies: \(checks) checks passed")
     }
     struct Failure: Error { let reason: String }

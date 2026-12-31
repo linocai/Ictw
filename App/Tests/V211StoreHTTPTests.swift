@@ -122,9 +122,7 @@ private final class Harness {
             connectionInterrupted: editor.pollingConnectionInterrupted,
             taskMonitoringMessage: editor.taskMonitoringMessage,
             preflightAcceptanceMessage: editor.preflightAcceptanceMessage,
-            canRetryGeneratedCandidateChecker: editor.candidateCheckerRetrySourceJobID != nil,
-                generatedCandidateCheckerUnavailable: editor.failedCandidateCheckerResult?.status == "unavailable",
-            checkerTarget: editor.checkerTarget,
+            checkerTarget: editor.checkerTarget, taskKind: editor.taskKind, canCancelJob: editor.canCancelJob,
             isLastChapterInBook: false
         ))
     }
@@ -144,6 +142,10 @@ private struct V211StoreHTTPTests {
     @MainActor
     static func main() async {
         let tests: [(String, @MainActor () async throws -> Void)] = [
+            ("3.0 Writer publishes checking prose and rechecks the same draft", visibleWriterChecking),
+            ("3.0 Reader background opens read-only and refreshes only by request", readerBackgroundFlow),
+            ("3.0 cancelling a review preserves both job identity and local edits", cancelVisibleReview),
+            ("3.0 accept finalizes the current revision directly", directAcceptance),
             ("Build75 quality preset writes once in the chosen scope and preserves failed settings", build75QualityPriority),
             ("Build75 continuity issues keep readable labels and visible source evidence", build75ContinuityEvidence),
             ("Build74 real Store stops stale rewrite after reopen", build74RewriteOwnership),
@@ -195,8 +197,6 @@ private struct V211StoreHTTPTests {
             ("F1 lost response and unavailable verification", unknownAccept),
             ("F1 lost response with authoritative recovery", recoveredAccept),
             ("F1 accepting is visibly pending", pendingAccept),
-            ("F2 current archive failure and archive-only retry", archiveRetry),
-            ("F2 current server archive outranks cached older job", newerArchiveFailure),
             ("F3 permanent failure survives restart and isolates resources", syncFailures),
             ("F3 authentication pauses all pending resources", syncAuthentication),
             ("F3 temporary HTTP failure is bounded", syncRetryable),
@@ -210,14 +210,11 @@ private struct V211StoreHTTPTests {
             ("F4 late unavailable survives local edit", editedChecker),
             ("F4 timeout, invalid response and legacy unavailable remain actionable", checkerFailureShapes),
             ("Build64 Checker configuration failure opens settings and survives reload", checkerConfigurationStartFailure),
-            ("Build64 hidden Checker configuration failure keeps its newer local recovery", hiddenCheckerConfigurationStartFailure),
             ("Build64 unknown Checker start does not adopt an older terminal job", unknownCheckerStartStaysUnconfirmed),
             ("Build66 author actions retain initiating chapter through saves and readiness", actionChapterOwnership),
             ("Build66 later job observations win across observer entrances", latestJobObservationWins),
             ("Build66 late save failure stays with its chapter", lateSaveFailureIsolation),
-            ("Build66 retry identity survives overlapping refresh and cold load", hiddenRetryOverlappingRefresh),
             ("Build65 manual verdict retains author acceptance", manualVerdictAllowsAcceptance),
-            ("Build65 hidden retry response loss uses read-only recovery", hiddenRetryLostResponse),
             ("Build65 iOS foreground discovers cross-device checks", iosForegroundChecks),
             ("Build65 legacy visible retry flag is ignored", legacyVisibleRetryFlag),
             ("Build65 historical archive errors are readable at every outlet", historicalArchiveErrors),
@@ -226,9 +223,6 @@ private struct V211StoreHTTPTests {
             ("F5 safe preflight reasons and override boundary", preflight),
             ("F5 accept preflight preserves explicit length-only choice", acceptPreflight),
             ("v2.2 passed short draft requires its own acceptance confirmation", shortDraftAcceptanceConfirmation),
-            ("v2.2 history confirmation is token-bound and explicit", readinessConfirmation),
-            ("v2.2 archive recovery warning is token-bound", archiveRecoveryConfirmation),
-            ("v2.2 generated-candidate retry never starts Writer or checks visible draft", generatedCandidateRetry),
             ("v2.2 manual Checker Job survives finalized cold loads", manualCheckerJobColdLoad),
             ("v2.2 Extractor Job keeps visible Checker evidence after cold load", extractorJobKeepsVisibleChecker),
             ("Build62 visible recheck supersedes generation failures only", recheckAfterGenerationFailure),
@@ -236,7 +230,6 @@ private struct V211StoreHTTPTests {
             ("F6 retrying observer records one error and recovers", pollingRecovery),
             ("F6 transient polling stops after a finite retry budget", boundedPolling),
             ("F6 malformed job response stops polling", malformedPolling),
-            ("F6 reason-only hidden candidate preserves true failure", hiddenCandidate),
             ("F1/F6 structured HTTP statuses retain retry semantics", structuredStatuses),
             ("F8 leaving context keeps old failure in history", inspirationLeaves),
             ("F8 explicit cancellation does not report failure", inspirationCancel),
@@ -303,14 +296,9 @@ private struct V211StoreHTTPTests {
     @MainActor static func build74RewriteNavigation() async throws {
         // Navigation-only cases deliberately keep editor identity and edits
         // unchanged: Store's edit counter alone cannot protect these awaits.
-        for boundary in ["reopen-reentry", "reopen", "patch", "readiness"] {
-            let option = boundary.hasPrefix("reopen") ? "reopen_response_gate"
-                : boundary == "patch" ? "patch_response_gate" : "readiness_gate"
-            var options: [String: Any] = ["finalized": true, option: "held"]
-            if boundary == "readiness" {
-                options["readiness_limitations"] = [["chapter_id": "history", "index": 1, "title": "History",
-                    "reason": "Synthetic missing memory", "effective_status": "none"]]
-            }
+        for boundary in ["reopen-reentry", "reopen", "patch"] {
+            let option = boundary.hasPrefix("reopen") ? "reopen_response_gate" : "patch_response_gate"
+            let options: [String: Any] = ["finalized": true, option: "held"]
             let h = try await Harness("navigation-" + boundary, options)
             let workspace = WorkspaceStore(session: h.session, sync: h.sync)
             await workspace.load(bookId: h.book.id)
@@ -324,7 +312,7 @@ private struct V211StoreHTTPTests {
                 let state = try await fixture()
                 return state.requests.contains {
                     boundary.hasPrefix("reopen") ? $0.path.hasSuffix("/reopen")
-                        : boundary == "patch" ? $0.method == "PATCH" : $0.path.hasSuffix("/production-readiness")
+                        : $0.method == "PATCH"
                 }
             }
             workspace.chapterPath = []
@@ -347,16 +335,11 @@ private struct V211StoreHTTPTests {
             try check(!state.requests.contains { $0.path.hasSuffix("/write") }, "invalidated iOS operation must not start Writer")
             try check(state.requests.filter { $0.method == "PATCH" }.count == (boundary.hasPrefix("reopen") ? 0 : 1),
                       "only a PATCH already dispatched before leaving may complete")
-            if boundary != "readiness" {
-                try check(!state.requests.contains { $0.path.hasSuffix("/production-readiness") },
-                          "revoked continuation must stop before the next request")
-            }
             if let newDraft {
                 try check(h.editor.currentChapter?.draftText == newDraft && h.editor.saveState == .unsaved,
                           "original coordinator must leave new-session manuscript untouched")
             }
             try check(!actions.busy, "revoked coordinator must release its lock")
-            try check(h.editor.pendingProductionContext == nil, "revoked readiness must not leave a stale confirmation")
             _ = h.editor.resetBookContext()
         }
     }
@@ -380,29 +363,122 @@ private struct V211StoreHTTPTests {
         }
     }
 
-    @MainActor static func build72CheckerFailurePresentation() async throws {
-        let h = try await Harness("build72-checker", [
-            "job_phase": "failed", "job_kind": "check", "checker_target": "generated_candidate",
-            "can_retry_checker": true, "build72_reason_code": "draft_evidence_not_found",
+    @MainActor static func visibleWriterChecking() async throws {
+        let h = try await Harness("visible-writer", [
+            "v3_visible_writer": true, "write_start_phase": "checking",
         ])
-        try check(h.snapshot().taskBanner?.action == .retryGeneratedCandidateChecker,
-            "a current retained candidate offers only checker retry")
-        try check(h.notices.history.count == 1, "cold load publishes one historical failure")
-        try check(h.notices.history[0].message.contains("正文原文不一致")
-            && h.notices.history[0].message.contains("生成稿已保留")
-            && h.notices.history[0].message.contains("服务端记录编号："),
-            "the full reason, manuscript state and real attempt ID must reach notification history")
-        await h.editor.refreshTaskStatus()
-        try check(h.notices.history.count == 1, "the same attempt does not flood notices when observed again")
-        _ = try await fixture("config", ["job_id_suffix": "-second-attempt"])
-        await h.editor.refreshTaskStatus()
-        try check(h.notices.history.count == 2, "a later attempt with the same reason needs its own notice")
-        let before = try await fixture().requests.count
-        _ = await h.editor.retryGeneratedCandidateChecker()
-        let requests = try await fixture().requests.dropFirst(before)
-        try check(requests.contains { $0.path.hasSuffix("/checker/retry") }
-            && !requests.contains { $0.path.hasSuffix("/write") || $0.path.hasSuffix("/check/start") },
-            "the recovery action checks the retained candidate without starting Writer")
+        _ = try await fixture("config", ["job_phase": "checking"])
+        let generated = await h.editor.generate()
+        try check(generated?.draftText == "虚构的 Writer 新稿。" && h.editor.writingPhase == .checking,
+            "new prose must be visible before the Checker has a verdict")
+        try check(h.editor.currentChapter?.status == "draft_ready" && h.editor.canCancelJob,
+            "published prose is a readable draft owned by the current job")
+        _ = try await fixture("config", [
+            "job_phase": "failed", "build72_reason_code": "draft_evidence_not_found",
+            "build72_manuscript_state": "visible_draft",
+        ])
+        _ = await h.editor.refreshTaskStatus()
+        try check(h.editor.currentChapter?.draftText == generated?.draftText && h.snapshot().primaryAction == .rerunChecker,
+            "review failure must keep the published manuscript and offer recheck")
+        await h.load(0)
+        try check(h.editor.currentChapter?.draftText == generated?.draftText && h.snapshot().primaryAction == .rerunChecker,
+            "cold recovery preserves the new draft and recheck action")
+        _ = await h.editor.rerunChecker()
+        let observed = try await fixture()
+        let requests = observed.requests
+        let posts = requests.filter { $0.method == "POST" && $0.path.contains("/chapters/") }
+        try check(posts.count == 2 && posts[0].path.hasSuffix("/v3/write") && posts[1].path.hasSuffix("/v3/check/start"),
+            "the failed review must never start a second Writer or use a legacy route")
+        let reviewed = observed.chapters[h.chapters[0].id]
+        try check(posts[1].ifMatch == reviewed.map { "\"\($0.contentRevision)\"" }
+            && reviewed?.draftText == generated?.draftText && h.editor.checkerAppliesToVisibleDraft,
+            "manual review must use the synced revision of the published draft")
+        try check(h.notices.current == nil && !h.notices.history.isEmpty,
+            "successful recheck dismisses the matching toast and keeps its history")
+    }
+
+    @MainActor static func readerBackgroundFlow() async throws {
+        let h = try await Harness("reader", [
+            "reader_background": "此前整理的合成背景。", "reader_background_stale": true,
+            "check_start_reject": true, "check_start_reject_code": "reader_background_required",
+        ])
+        await h.editor.loadReaderBackground()
+        try check(h.editor.readerBackground?.stale == true && h.editor.readerBackground?.text == "此前整理的合成背景。",
+            "stale background text must remain available for read-only inspection")
+        let first = try await fixture().requests
+        try check(first.contains { $0.method == "GET" && $0.path.hasSuffix("/v3/background") }
+            && !first.contains { $0.method == "POST" || $0.method == "PATCH" },
+            "viewing stored background must never cause a mutation")
+        _ = await h.editor.rerunChecker()
+        try check(h.snapshot().primaryAction == .openReaderBackground,
+            "a review with missing background must guide the author to the explicit refresh")
+        let before = h.editor.currentChapter
+        await h.editor.refreshReaderBackground()
+        try await eventually("refresh loads its background") { h.editor.readerBackground?.text == "合成的前文背景。" }
+        let refreshed = try await fixture().requests
+        let readers = refreshed.filter { $0.method == "POST" && $0.path.hasSuffix("/v3/background/refresh") }
+        try check(readers.count == 1 && readers[0].ifMatch != nil && readers[0].bodyText == "{}",
+            "Reader mutation is requested once with If-Match and the empty request object")
+        try check(h.editor.currentChapter?.draftText == before?.draftText && h.editor.readerBackground?.stale == false,
+            "refresh changes the background while preserving the current draft")
+
+        _ = try await fixture("config", ["background_response_gate": "old-reader"])
+        let previousReads = refreshed.filter { $0.path.hasSuffix("/v3/background") }.count
+        let delayed = Task { await h.editor.loadReaderBackground() }
+        try await eventually("old background read is held") {
+            try await fixture().requests.filter { $0.path.hasSuffix("/v3/background") }.count > previousReads
+        }
+        await h.load(1)
+        _ = try await fixture("release", ["gate": "old-reader"])
+        await delayed.value
+        try check(h.editor.currentChapter?.id == h.chapters[1].id && h.editor.readerBackground == nil,
+            "the old chapter's background must never spill into the new chapter")
+    }
+
+    @MainActor static func cancelVisibleReview() async throws {
+        let h = try await Harness("cancel-review", ["v3_visible_writer": true, "write_start_phase": "checking"])
+        _ = try await fixture("config", ["job_phase": "checking"])
+        _ = await h.editor.generate()
+        let promoted = h.editor.currentChapter?.contentRevision
+        h.editor.editString(\.draftText, value: "作者在审稿期间修改的合成草稿。")
+        _ = await h.editor.cancelWriting()
+        let request = try await fixture().requests.last { $0.path.hasSuffix("/write/cancel") }
+        try check(request?.bodyText.contains(h.chapters[0].id + "-job") == true,
+            "cancellation must name the running job")
+        try check(h.editor.currentChapter?.draftText == "作者在审稿期间修改的合成草稿。"
+            && h.editor.currentChapter?.contentRevision == promoted && h.editor.saveState == .localDraft,
+            "cancellation must preserve a newer local draft and its base revision")
+    }
+
+    @MainActor static func directAcceptance() async throws {
+        let h = try await Harness("accept-direct", ["accept_short_confirmation": true])
+        let original = h.editor.currentChapter?.draftText
+        _ = await h.editor.accept(overrideChecker: true)
+        try check(h.editor.preflightAcceptanceMessage != nil && h.editor.currentChapter?.status != "finalized",
+            "a brief draft requires a separate short-draft acknowledgement")
+        let accepted = await h.editor.accept(overrideChecker: true, allowShortDraft: true)
+        try check(accepted?.status == "finalized" && accepted?.archive?.status == "direct"
+            && accepted?.draftText == original && h.editor.writingPhase == .idle && h.snapshot().taskBanner == nil,
+            "accept must finalize immediately and without a legacy archive task")
+        let posts = try await fixture().requests.filter { $0.method == "POST" && $0.path.contains("/chapters/") }
+        try check(posts.count == 2 && posts.allSatisfy { $0.path.hasSuffix("/v3/accept") && $0.ifMatch != nil },
+            "only the explicit direct-accept requests may be sent")
+    }
+
+    @MainActor static func build72CheckerFailurePresentation() async throws {
+        let h = try await Harness("checker-diagnosis", [
+            "job_kind": "write", "job_phase": "failed", "v3_visible_writer": true,
+            "build72_reason_code": "draft_evidence_not_found", "build72_manuscript_state": "visible_draft",
+        ])
+        try check(h.snapshot().taskBanner?.action == .rerunChecker, "Writer review failure must only recheck the current draft")
+        try check(h.notices.history.contains {
+            $0.message.contains("引用的文字与正文原文不一致") && $0.message.contains("当前正文已保留")
+        }, "review diagnosis and current manuscript state must reach notice history")
+        _ = await h.editor.rerunChecker()
+        let requests = try await fixture().requests
+        try check(requests.contains { $0.path.hasSuffix("/v3/check/start") }
+            && !requests.contains { $0.path.hasSuffix("/write") || $0.path.hasSuffix("/checker/retry") },
+            "review recovery must target the visible draft only")
     }
 
     @MainActor static func build72RequestFailureIdentity() async throws {
@@ -1994,7 +2070,8 @@ private struct V211StoreHTTPTests {
         _ = await h.editor.rerunChecker()
         _ = await h.editor.accept()
         try check(h.editor.currentChapter?.status == "draft_ready", "rejected accept cannot finalize")
-        try check(h.snapshot().primaryAction == .rerunChecker, "refusal must recheck, never rewrite")
+        try check(h.snapshot().primaryAction == .acceptWithWarning && !h.editor.checkerAppliesToVisibleDraft,
+            "refusal makes a stale pass ineligible and requires explicit override")
         try check(!h.notices.history.isEmpty, "accept refusal needs history")
         try check(h.notices.history.count == 1, "one refused action must produce exactly one history entry")
         try check(h.notices.history.contains { $0.message.contains(h.book.title) && $0.message.contains("第 1 章") && $0.message.contains("接受") }, "accept refusal must identify its original chapter and action")
@@ -2043,42 +2120,6 @@ private struct V211StoreHTTPTests {
         try check(h.snapshot().taskBanner?.text.contains("接受") == true, "accepting needs a visible pending banner")
         try check(h.snapshot().primaryAction == .none, "accepting must not expose duplicate business action")
         _ = await task.value
-    }
-
-    @MainActor static func archiveRetry() async throws {
-        let h = try await Harness("archive", ["archive_failure": true, "archive_retry_delay": 0.25])
-        let original = h.editor.currentChapter!.draftText
-        try check(h.snapshot().taskBanner?.action == .retryArchive, "accepted archive failure needs retry")
-        try check(h.editor.currentChapter?.archive?.latestAttempt?.jobId == "synthetic-archive-job",
-            "archive attempt must decode the server's task ID")
-        try check(h.snapshot().taskBanner?.detail?.contains("正文已接受") == true
-            && h.snapshot().taskBanner?.detail?.contains("服务端记录编号：") == true,
-            "archive detail must state accepted manuscript and traceable server record")
-        try check(h.snapshot().taskBanner?.detail?.contains("仅记忆整理未完成") == true
-            && h.snapshot().taskBanner?.detail?.contains("可直接在本章点击「重试整理」") == true
-            && h.snapshot().taskBanner?.detail?.contains("确认可重试后再操作") == false,
-            "a proven retryable archive must describe its actual action and exact manuscript state")
-        try check(h.notices.history.contains { $0.message.contains("超时") }, "current failure must restore into history")
-        let task = Task { await h.editor.retryArchive() }
-        try await eventually("archive retry begins") { try await fixture().requests.contains { $0.path.hasSuffix("/archive/retry") } }
-        try check(h.snapshot().taskBanner?.text.contains("正在整理") == true, "Extractor progress must outrank stale archive error")
-        try check(h.snapshot().taskBanner?.action != .retryArchive, "in-flight archive cannot offer another retry")
-        _ = await task.value
-        let writes = try await fixture().requests.filter { $0.method != "GET" }
-        try check(writes.count == 1 && writes[0].path.hasSuffix("/archive/retry"), "archive retry must never PATCH/check/accept")
-        try check(h.editor.currentChapter?.draftText == original && h.editor.currentChapter?.status == "finalized", "archive retry must preserve accepted prose")
-        try check(h.editor.currentChapter?.archive?.status == "complete", "successful retry clears archive failure")
-    }
-
-    @MainActor static func newerArchiveFailure() async throws {
-        let h = try await Harness("archivecurrent", ["archive_failure": true])
-        try check(h.snapshot().taskBanner?.detail?.contains("超时") == true, "first failure must be cached")
-        await h.load(1)
-        _ = try await fixture("config", ["job_status": 503, "archive_message": "新的归档尝试被上游拒绝"])
-        await h.load(0)
-        try check(h.editor.currentChapter?.archive?.errorMessage == "新的归档尝试被上游拒绝", "must fetch new public archive state")
-        try check(h.snapshot().taskBanner?.detail?.contains("新的归档尝试被上游拒绝") == true, "unverified old job must not override current server archive reason")
-        await h.load(1)
     }
 
     @MainActor static func syncFailures() async throws {
@@ -2240,17 +2281,6 @@ private struct V211StoreHTTPTests {
         try check(h.notices.history.contains { $0.tone == .error }, "disk failure must have an actionable error")
     }
 
-    @MainActor static func hiddenCandidate() async throws {
-        let h = try await Harness("hiddenissue", ["writing": true, "job_checker_rejected": true])
-        try await eventually("true terminal checker failure") { h.editor.writingPhase.isFailed }
-        try check(h.editor.taskMonitoringMessage == nil, "reason-only issue must not cause schema failure")
-        try check(h.editor.failedCandidateCheckerResult?.issues?.first?.reason == "既有关系出现矛盾", "safe candidate reason remains available")
-        let issue = h.editor.failedCandidateCheckerResult?.issues?.first
-        try check(issue?.draftEvidence.isEmpty == true && issue?.bibleEvidence.isEmpty == true, "hidden evidence stays absent")
-        try check(h.editor.currentChapter?.draftText == h.chapters[0].draftText, "rejected hidden candidate cannot replace current prose")
-        await h.load(1)
-    }
-
     @MainActor static func structuredStatuses() async throws {
         for structured in [false, true] {
             for status in [429, 503] {
@@ -2354,34 +2384,35 @@ private struct V211StoreHTTPTests {
     }
 
     @MainActor static func actionChapterOwnership() async throws {
-        for operation in ["generate-save", "generate-readiness", "accept"] {
-            let h = try await Harness("owner-" + operation, [
-                "patch_delay": operation == "generate-readiness" ? 0 : 0.4,
-                "production-readiness_delay": operation == "generate-readiness" ? 0.4 : 0,
-                "job_phase": "failed", "job_failure_role": "writer",
-            ])
-            if operation.hasPrefix("generate") {
-                try check(h.snapshot().primaryAction == .retryGeneration, "test must start from a reachable V2 retry action")
-            }
-            let pending = Task { operation == "accept" ? await h.editor.accept() : await h.editor.generate() }
-            try await eventually("action preflight begins") {
-                try await fixture().requests.contains {
-                    operation == "generate-readiness" ? $0.path.hasSuffix("/production-readiness") : $0.method == "PATCH"
+        for operation in ["generate", "accept", "reader"] {
+            let h = try await Harness("owner-" + operation, ["patch_delay": 0.4])
+            h.editor.editString(\.userPrompt, value: "触发保存请求")
+            let pending = Task {
+                switch operation {
+                case "accept": _ = await h.editor.accept()
+                case "reader": await h.editor.refreshReaderBackground()
+                default: _ = await h.editor.generate()
                 }
             }
+            try await eventually("action save begins") {
+                try await fixture().requests.contains { $0.method == "PATCH" }
+            }
             await h.load(1)
-            _ = await pending.value
+            await pending.value
             let requests = try await fixture().requests
-            try check(!requests.contains { $0.path.hasSuffix("/write") || $0.path.hasSuffix("/accept") }, "leaving the initiating chapter before admission must not start either chapter")
-            try check(h.editor.currentChapter?.id == h.chapters[1].id && !h.editor.writingPhase.isActive, "late save must preserve B and its idle/error actions")
+            try check(!requests.contains { $0.method == "POST" && $0.path.contains("/v3/") },
+                "leaving during save must revoke the original chapter action")
+            try check(h.editor.currentChapter?.id == h.chapters[1].id && !h.editor.writingPhase.isActive,
+                "late save must preserve the second chapter")
         }
-        let h = try await Harness("owner-edit", ["production-readiness_delay": 0.3])
+        let h = try await Harness("owner-edit", ["patch_delay": 0.3])
+        h.editor.editString(\.userPrompt, value: "初始要求")
         let pending = Task { await h.editor.generate() }
-        try await eventually("readiness starts") { try await fixture().requests.contains { $0.path.hasSuffix("/production-readiness") } }
+        try await eventually("save starts") { try await fixture().requests.contains { $0.method == "PATCH" } }
         h.editor.editString(\.userPrompt, value: "作者在等待期间修改了剧情要求")
         _ = await pending.value
         let state = try await fixture()
-        try check(!state.requests.contains { $0.path.hasSuffix("/write") }, "new local input must revoke the old action")
+        try check(!state.requests.contains { $0.path.hasSuffix("/v3/write") }, "new local input must revoke the old action")
     }
 
     @MainActor static func latestJobObservationWins() async throws {
@@ -2420,94 +2451,12 @@ private struct V211StoreHTTPTests {
                   "late A save failure must not mark synced B as locally divergent")
     }
 
-    @MainActor static func hiddenRetryOverlappingRefresh() async throws {
-        let h = try await Harness("hidden-overlap", [
-            "job_kind": "write", "job_phase": "failed", "job_failure_role": "checker",
-            "can_retry_checker": true,
-        ])
-        try await eventually("hidden retry source ready") {
-            h.editor.candidateCheckerRetrySourceJobID != nil
-        }
-        let chapterID = h.chapters[0].id
-        _ = try await fixture("config", [
-            "chapter_get_delay": 0.15,
-            "checker_retry_delay": 0.45,
-            "checker_retry_lost": true,
-            "checker_retry_admitted": false,
-        ])
-        let refresh = Task { await h.editor.refreshTaskStatus() }
-        try await eventually("read-only refresh begins") {
-            try await fixture().requests.contains {
-                $0.method == "GET" && $0.path == "/chapters/" + chapterID
-            }
-        }
-        let retry = Task { await h.editor.retryGeneratedCandidateChecker() }
-        _ = await refresh.value
-        _ = await retry.value
-        try check(h.editor.candidateCheckerRetrySourceJobID != nil,
-                  "unknown retry must retain its source after an overlapping read")
-        await h.load(0)
-        try check(h.snapshot().primaryAction == .retryGeneratedCandidateChecker,
-                  "cold load must retain the explicit hidden retry")
-        _ = try await fixture("config", [
-            "chapter_get_delay": 0,
-            "checker_retry_delay": 0,
-            "checker_retry_lost": false,
-        ])
-        _ = await h.editor.retryGeneratedCandidateChecker()
-        let retries = try await fixture().requests.filter { $0.path.hasSuffix("/checker/retry") }
-        let ids = try retries.map {
-            try JSONSerialization.jsonObject(with: Data($0.bodyText.utf8)) as! [String: Any]
-        }.map { $0["request_id"] as? String }
-        try check(ids.count == 2 && ids[0] != nil && ids[0] == ids[1],
-                  "overlapping read must not replace the original idempotency UUID: \(ids)")
-    }
-
     @MainActor static func manualVerdictAllowsAcceptance() async throws {
         for verdict in ["suspect", "violation"] {
             let h = try await Harness("manual-verdict-\(verdict)", ["check_mode": verdict])
             _ = await h.editor.rerunChecker()
             try check(h.snapshot().primaryAction == .acceptWithWarning, "a completed visible verdict must retain informed acceptance")
             try check(!h.editor.writingPhase.isFailed, "a concrete verdict is not an execution failure")
-        }
-    }
-
-    @MainActor static func hiddenRetryLostResponse() async throws {
-        for recovery in ["unconfirmed", "active", "done"] {
-            let admitted = recovery != "unconfirmed"
-            let h = try await Harness("hidden-lost-\(recovery)", [
-                "job_kind": "write", "job_phase": "failed", "job_failure_role": "checker",
-                "can_retry_checker": true, "checker_retry_lost": true,
-                "checker_retry_admitted": admitted,
-                "checker_retry_terminal": recovery == "done",
-            ])
-            try await eventually("hidden source ready") { h.editor.candidateCheckerRetrySourceJobID != nil }
-            let before = try await fixture().requests.filter { $0.path.hasSuffix("/job") }.count
-            _ = await h.editor.retryGeneratedCandidateChecker()
-            let reads = try await fixture().requests.filter { $0.path.hasSuffix("/job") }.count
-            try check(reads > before, "lost retry must query the server before prescribing a second POST")
-            if recovery == "active" {
-                try check(h.editor.writingPhase.isActive, "admitted hidden check must resume monitoring")
-            } else if recovery == "done" {
-                try check(!h.editor.writingPhase.isActive && !h.editor.writingPhase.isFailed, "a distinct current completed check must be adopted")
-                try check(h.editor.candidateCheckerRetrySourceJobID == nil, "completed retry retires the previous retry handle")
-            } else {
-                try check(h.snapshot().primaryAction == .retryGeneratedCandidateChecker, "unconfirmed hidden request retains an idempotent explicit retry")
-                _ = await h.editor.refreshTaskStatus()
-                await h.load(0)
-                try check(h.snapshot().primaryAction == .retryGeneratedCandidateChecker, "retry identity and source must survive cold load")
-                _ = try await fixture("config", ["checker_retry_lost": false])
-            }
-            _ = await h.editor.retryGeneratedCandidateChecker()
-            let posts = try await fixture().requests.filter { $0.path.hasSuffix("/checker/retry") }.count
-            try check(posts == (admitted ? 1 : 2), "only an explicit unconfirmed retry may repeat the request")
-            if !admitted {
-                let retries = try await fixture().requests.filter { $0.path.hasSuffix("/checker/retry") }
-                let ids = try retries.map { try JSONSerialization.jsonObject(with: Data($0.bodyText.utf8)) as! [String: Any] }.map { $0["request_id"] as? String }
-                try check(ids.count == 2 && ids[0] != nil && ids[0] == ids[1], "restart must preserve the same idempotency identity")
-            }
-            _ = try await fixture("config", ["job_phase": "done", "checker_retry_lost": false])
-            if admitted { try await eventually("hidden monitor ended") { !h.editor.writingPhase.isActive } }
         }
     }
 
@@ -2528,7 +2477,6 @@ private struct V211StoreHTTPTests {
             "job_kind": "check", "job_phase": "failed", "checker_target": "visible_draft", "can_retry_checker": true,
         ])
         try await eventually("visible failure loaded") { h.editor.writingPhase.isFailed }
-        try check(h.editor.candidateCheckerRetrySourceJobID == nil, "visible draft must never acquire a hidden retry handle")
         try check(h.snapshot().primaryAction == .rerunChecker, "visible failure must recheck the visible draft")
     }
 
@@ -2556,46 +2504,6 @@ private struct V211StoreHTTPTests {
         try check(requests.filter { $0.path.hasSuffix("/check/start") }.count == 1, "unconfirmed start recovery must never repeat the POST")
     }
 
-    @MainActor static func hiddenCheckerConfigurationStartFailure() async throws {
-        let h = try await Harness("hidden-checker-config-start", [
-            "job_kind": "check", "job_phase": "failed",
-            "checker_target": "generated_candidate", "can_retry_checker": true,
-            "checker_retry_reject": true,
-            "checker_retry_reject_code": "api_key_undecryptable",
-        ])
-        try await eventually("hidden retry source before configuration refusal") {
-            h.editor.candidateCheckerRetrySourceJobID != nil
-        }
-        _ = await h.editor.retryGeneratedCandidateChecker()
-        guard case let .failed(code, _, .bibleChecking) = h.editor.writingPhase else {
-            throw HTTPTestFailure(description: "a hidden Checker configuration refusal must keep Checker-stage recovery")
-        }
-        try check(code == "api_key_undecryptable", "hidden configuration refusal must retain the backend code")
-        try check(h.snapshot().primaryAction == .openSettings, "hidden configuration refusal must lead to settings")
-        try check(h.editor.candidateCheckerRetrySourceJobID != nil, "configuration refusal must retain the private retry handle")
-        _ = await h.editor.refreshTaskStatus()
-        try check(h.snapshot().primaryAction == .openSettings, "foreground refresh must not restore the older hidden terminal result")
-        await h.load(0)
-        guard case let .failed(reloadedCode, _, .bibleChecking) = h.editor.writingPhase else {
-            throw HTTPTestFailure(description: "hidden configuration recovery must survive a cold load")
-        }
-        try check(reloadedCode == "api_key_undecryptable" && h.snapshot().primaryAction == .openSettings, "cold load must retain hidden Checker configuration recovery")
-        try check(h.editor.candidateCheckerRetrySourceJobID != nil, "cold load must retain the private retry handle")
-        let requests = try await fixture().requests
-        try check(requests.filter { $0.path.hasSuffix("/checker/retry") }.count == 1, "hidden configuration recovery must never repeat its POST")
-        // Repair settings after a cold load, then lose the response of a new
-        // retry that has already completed. Its distinct ID must resolve the
-        // action, not become the next permanently ignored terminal record.
-        _ = try await fixture("config", [
-            "checker_retry_reject": false, "checker_retry_lost": true,
-            "checker_retry_admitted": true, "checker_retry_terminal": true,
-        ])
-        _ = await h.editor.retryGeneratedCandidateChecker()
-        try check(!h.editor.writingPhase.isFailed && !h.editor.writingPhase.isActive,
-                  "cold-loaded configuration recovery must recognize a distinct completed retry")
-        try check(h.editor.candidateCheckerRetrySourceJobID == nil, "completed retry must retire the restored handle")
-    }
-
     @MainActor static func obsoleteRemoteCheckerClearsEvidence() async throws {
         let h = try await Harness("obsolete-visible-check")
         _ = await h.editor.rerunChecker()
@@ -2610,7 +2518,6 @@ private struct V211StoreHTTPTests {
         _ = await h.editor.refreshTaskStatus()
         try check(h.editor.currentChapter?.draftText == "另一台设备已更新的正文。", "refresh must accept the remote chapter before reconciling its stale job")
         try check(h.editor.checkerResult == nil && !h.editor.checkerAppliesToVisibleDraft, "obsolete terminal Checker status must clear the old pass instead of leaving it on remote prose")
-        try check(h.editor.checkerTarget == nil && h.editor.candidateCheckerRetrySourceJobID == nil, "obsolete terminal Checker status must also clear recovery handles")
         try check(h.snapshot().primaryAction == .rerunChecker, "remote replacement with an obsolete check result must require a fresh visible recheck")
     }
 
@@ -2683,75 +2590,6 @@ private struct V211StoreHTTPTests {
         let second = try JSONSerialization.jsonObject(with: Data(accepts[1].bodyText.utf8)) as? [String: Any]
         try check(first?["allow_short_draft"] as? Bool == false && second?["allow_short_draft"] as? Bool == true, "the second request must carry only the dedicated short-draft acknowledgement")
         try check(second?["override_checker"] as? Bool == false, "a passed short draft confirmation must not become a Checker override")
-    }
-
-    @MainActor static func readinessConfirmation() async throws {
-        let limitations: [[String: Any]] = [[
-            "chapter_id": "history-c1", "index": 1, "title": "第一章",
-            "reason": "记忆尚未完整", "effective_status": "none",
-        ]]
-        let h = try await Harness("readiness", [
-            "readiness_limitations": limitations,
-            // The shared snapshot's established spelling is intentionally
-            // exercised here: the public client must decode it safely.
-            "check_context_limitations": [[
-                "chapter_id": "history-c1", "chapter_index": 1,
-                "kind": "missing_archive", "reason": "第 1 章记忆尚未完整",
-            ]],
-        ])
-        _ = await h.editor.rerunChecker()
-        let before = try await fixture().requests
-        try check(h.editor.pendingProductionContext?.action == .check, "incomplete history must require a visible check confirmation")
-        try check(!before.contains { $0.path.hasSuffix("/check/start") }, "history warning must not silently start Checker")
-        guard let capturedConfirmation = h.editor.pendingProductionContext else {
-            throw HTTPTestFailure(description: "missing history confirmation")
-        }
-        // SwiftUI closes confirmationDialog before the action Task resumes.
-        // The captured value must still authorize this one request.
-        h.editor.dismissProductionContextConfirmation()
-        _ = await h.editor.confirmProductionContextAndContinue(capturedConfirmation)
-        let after = try await fixture().requests
-        guard let checkEvent = after.last(where: { $0.path.hasSuffix("/check/start") }) else {
-            throw HTTPTestFailure(description: "confirmed history context must start the requested check")
-        }
-        let body = try JSONSerialization.jsonObject(with: Data(checkEvent.bodyText.utf8)) as? [String: Any]
-        try check(body?["acknowledged_context_token"] as? String == "synthetic-context-token", "confirmation must send exactly the server token")
-        try check(h.editor.pendingProductionContext == nil, "one confirmation must not persist as a hidden bypass")
-        try check(
-            h.editor.checkerResult?.contextLimitations.first?.index == 1
-                && h.editor.checkerResult?.contextLimitations.first?.effectiveStatus == "none"
-                && h.editor.checkerResult?.contextLimitations.first?.reason.contains("记忆") == true,
-            "Checker's returned context limitations must decode from the shared snapshot wire and remain visible"
-        )
-    }
-
-    @MainActor static func archiveRecoveryConfirmation() async throws {
-        let limitations: [[String: Any]] = [[
-            "chapter_id": "history-c1", "index": 1, "title": "第一章",
-            "reason": "应先整理前章", "effective_status": "with_state_gaps",
-        ]]
-        let recovery: [String: Any] = [
-            "chapter_id": "history-c1", "index": 1, "title": "第一章", "reason": "前章仍有状态缺口",
-        ]
-        let h = try await Harness("archiveorder", [
-            "archive_failure": true, "readiness_limitations": limitations,
-            "readiness_recovery": recovery,
-        ])
-        _ = await h.editor.retryArchive()
-        try check(h.editor.pendingProductionContext?.action == .archiveRetry, "reverse archive retry must expose recovery confirmation")
-        let initial = try await fixture().requests
-        try check(!initial.contains { $0.path.hasSuffix("/archive/retry") }, "reverse recovery warning must not retry archive before consent")
-        guard let capturedConfirmation = h.editor.pendingProductionContext else {
-            throw HTTPTestFailure(description: "missing archive recovery confirmation")
-        }
-        h.editor.dismissProductionContextConfirmation()
-        _ = await h.editor.confirmProductionContextAndContinue(capturedConfirmation)
-        let requests = try await fixture().requests
-        guard let retry = requests.last(where: { $0.path.hasSuffix("/archive/retry") }) else {
-            throw HTTPTestFailure(description: "confirmed archive recovery must issue the original retry")
-        }
-        let body = try JSONSerialization.jsonObject(with: Data(retry.bodyText.utf8)) as? [String: Any]
-        try check(body?["acknowledged_context_token"] as? String == "synthetic-context-token", "archive retry must use the one server token")
     }
 
     @MainActor static func manualCheckerJobColdLoad() async throws {
@@ -2827,7 +2665,6 @@ private struct V211StoreHTTPTests {
             try check(h.snapshot().primaryAction == .accept, "passed visible prose must be acceptable without rewriting")
             try check(h.snapshot().taskBanner?.kind != .generationFailed, "old failure must not mask the successful check")
             try check(h.editor.currentChapter?.draftText == prose, "recovery must not change the preserved manuscript")
-            try check(h.editor.candidateCheckerRetrySourceJobID == nil, "new visible check must clear stale generated retry handle")
             try check(ChapterTaskOutcomeStore.load(chapter: h.editor.currentChapter!) == nil, "obsolete failure must not survive cold loads")
             let requests = try await fixture().requests
             try check(!requests.contains { $0.path.hasSuffix("/write") }, "manual recovery must never start Writer")
@@ -2839,88 +2676,8 @@ private struct V211StoreHTTPTests {
         try check(failedCheck.editor.writingPhase.isFailed, "unavailable check cannot erase the original failure")
         let archive = try await Harness("archive-independent", ["archive_failure": true])
         _ = await archive.editor.rerunChecker()
-        guard case .failed(_, _, .extraction) = archive.editor.writingPhase else {
-            throw HTTPTestFailure(description: "checking accepted prose cannot repair failed archive")
-        }
-    }
-
-    @MainActor static func generatedCandidateRetry() async throws {
-        let h = try await Harness("candidate-retry", [
-            "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-        ])
-        try await eventually("candidate checker failure") { h.editor.candidateCheckerRetrySourceJobID != nil }
-        let before = try await fixture().requests
-        _ = await h.editor.retryGeneratedCandidateChecker()
-        let after = try await fixture().requests
-        let newRequests = after.dropFirst(before.count)
-        try check(newRequests.contains { $0.path.hasSuffix("/checker/retry") }, "retry must use candidate-only endpoint")
-        try check(!newRequests.contains { $0.path.hasSuffix("/write") || $0.path.hasSuffix("/check/start") }, "candidate retry must not start Writer or recheck visible draft")
-        guard let retry = newRequests.last(where: { $0.path.hasSuffix("/checker/retry") }) else {
-            throw HTTPTestFailure(description: "candidate retry request missing")
-        }
-        let body = try JSONSerialization.jsonObject(with: Data(retry.bodyText.utf8)) as? [String: Any]
-        try check(body?["source_job_id"] as? String == h.chapters[0].id + "-source", "retry must contain only the opaque source job identity")
-
-        let repeated = try await Harness("candidate-repeat-failure", [
-            "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-            "checker_retry_failure": true,
-        ])
-        try await eventually("first retry source available") { repeated.editor.candidateCheckerRetrySourceJobID != nil }
-        for _ in 0..<2 {
-            _ = await repeated.editor.retryGeneratedCandidateChecker()
-            try check(repeated.editor.candidateCheckerRetrySourceJobID == repeated.chapters[0].id + "-source", "failed check retry must retain Writer source for another retry")
-            try check(!repeated.editor.checkerAppliesToVisibleDraft && repeated.editor.checkerResult == nil, "hidden check result must never become visible manuscript evidence")
-            try check(repeated.notices.history.contains { $0.message.contains("尚未得到可用结论") }, "candidate Checker protocol failure must offer a safe recovery reason")
-            try check(!repeated.notices.history.contains { $0.message.contains("姓名分组") }, "candidate Checker protocol diagnostics must remain private")
-        }
-        let repeatRequests = try await fixture().requests
-        try check(repeatRequests.filter { $0.path.hasSuffix("/checker/retry") }.count == 2, "both retries must reach only the candidate checker endpoint")
-
-        for code in ["checker_retry_input_changed", "checker_retry_not_available", "checker_source_not_found", "checker_retry_unavailable", "write_running"] {
-            let expired = try await Harness("candidate-expired-" + code, [
-                "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-                "checker_retry_reject": true, "checker_retry_reject_code": code,
-            ])
-            try await eventually("retry source before refusal") { expired.editor.candidateCheckerRetrySourceJobID != nil }
-            _ = await expired.editor.retryGeneratedCandidateChecker()
-            if code == "write_running" {
-                try check(expired.editor.candidateCheckerRetrySourceJobID != nil, "temporary refusal must retain the candidate retry source")
-            } else {
-                try check(expired.editor.candidateCheckerRetrySourceJobID == nil, "permanently expired source must not leave an endless retry action")
-                try check(expired.snapshot().primaryAction == .retryGeneration, "expired source must recover through a fresh generation action")
-            }
-        }
-
-        let retryStartFailure = try await Harness("candidate-retry-start-failure", [
-            "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-            "checker_retry_failure": true,
-            "checker_retry_error_code": "checker_retry_start_failed",
-        ])
-        try await eventually("retry-start source available") { retryStartFailure.editor.candidateCheckerRetrySourceJobID != nil }
-        _ = await retryStartFailure.editor.retryGeneratedCandidateChecker()
-        try check(retryStartFailure.snapshot().taskBanner?.text == "检查未能完成，生成稿已保留，当前正文未变", "retry start failure must be unavailable, never a rejected generated draft")
-        try check(retryStartFailure.snapshot().primaryAction == .retryGeneratedCandidateChecker, "retry start failure must keep the generated-candidate retry action")
-
-        let retryExecutionFailure = try await Harness("candidate-retry-execution-failure", [
-            "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-            "checker_retry_failure": true,
-            "checker_retry_error_code": "checker_retry_failed",
-        ])
-        try await eventually("retry-execution source available") { retryExecutionFailure.editor.candidateCheckerRetrySourceJobID != nil }
-        _ = await retryExecutionFailure.editor.retryGeneratedCandidateChecker()
-        try check(retryExecutionFailure.snapshot().taskBanner?.text == "检查未能完成，生成稿已保留，当前正文未变", "structured unavailable Checker result must outrank an execution error code")
-        try check(retryExecutionFailure.snapshot().primaryAction == .retryGeneratedCandidateChecker, "unavailable candidate retry execution must remain a candidate-only retry")
-
-        let dirty = try await Harness("candidate-dirty", [
-            "writing": true, "job_checker_rejected": true, "can_retry_checker": true,
-        ])
-        try await eventually("dirty candidate checker failure") { dirty.editor.candidateCheckerRetrySourceJobID != nil }
-        dirty.editor.editString(\.draftText, value: "作者尚未保存的新正文")
-        let dirtyBefore = try await fixture().requests.filter { $0.path.hasSuffix("/checker/retry") }.count
-        _ = await dirty.editor.retryGeneratedCandidateChecker()
-        let dirtyAfter = try await fixture().requests.filter { $0.path.hasSuffix("/checker/retry") }.count
-        try check(dirtyBefore == dirtyAfter, "dirty visible draft must block candidate retry before any candidate-retry request")
-        try check(dirty.notices.history.contains { $0.message.contains("尚未与服务器一致") }, "blocked candidate retry must name the required recovery")
+        try check(archive.editor.currentChapter?.archive?.status == "failed" && archive.snapshot().taskBanner == nil,
+            "review retains the historical failed archive without bringing back its prompt")
     }
 
     @MainActor static func pollingIdentity() async throws {
@@ -3037,18 +2794,16 @@ private struct V211StoreHTTPTests {
     }
 
     @MainActor static func lateActionRefusals() async throws {
-        for action in ["accept", "write", "archive/retry"] {
+        for action in ["accept", "write"] {
             var options: [String: Any] = [action.replacingOccurrences(of: "/", with: "_") + "_delay": 0.25]
             let label: String
             if action == "accept" { options["accept_mode"] = "reject"; label = "接受" }
-            else if action == "write" { options["write_reject"] = true; label = "写作" }
-            else { options["archive_failure"] = true; options["archive_reject"] = true; label = "整理" }
+            else { options["write_reject"] = true; label = "写作" }
             let h = try await Harness("lateaction", options)
             let initialNotices = h.notices.history.count
             let task = Task {
                 if action == "accept" { _ = await h.editor.accept() }
-                else if action == "write" { _ = await h.editor.generate() }
-                else { _ = await h.editor.retryArchive() }
+                else { _ = await h.editor.generate() }
             }
             try await eventually("action starts before navigation") { try await fixture().requests.contains { $0.method == "POST" && $0.path.hasSuffix("/" + action) } }
             await h.load(1)
