@@ -8,8 +8,9 @@ import pytest
 from sqlalchemy import select
 
 import app.db as database
+from app.llm.factory import get_extractor_client
 from app.main import recover_interrupted_chapters
-from app.models import Book, BookAgentModelBinding, BookAgentPersona, Chapter, JobRun
+from app.models import Book, BookAgentModelBinding, BookAgentPersona, Chapter, ChapterCharacter, Character, JobRun
 from app.services.archive_v2 import archive_health_summaries, archive_read_model
 from app.services.inspiration_context import build_inspiration_context
 from app.services.project_packages import (
@@ -53,6 +54,73 @@ def test_direct_finalization_roundtrip_and_inspiration(client):
         records["chapters.json"][0]["status"] = "draft"
         with pytest.raises(ProjectPackageError, match="direct"):
             _validated_records(records)
+
+
+def test_deleting_linked_character_preserves_direct_finalization(client, auth_headers):
+    body = "林镜在堤岸拾起合成手稿。"
+    with database.SessionLocal() as db:
+        book = Book(title="合成删除人物测试")
+        character = Character(book=book, name="林镜")
+        first = Chapter(book=book, index=1, status="draft_ready", draft_text=body)
+        second = Chapter(book=book, index=2, status="draft_ready", draft_text="合成钟声响起。")
+        db.add_all([ChapterCharacter(chapter=first, character=character), second, Chapter(book=book, index=3)])
+        db.commit()
+        book_id, character_id = book.id, character.id
+        character_revision = character.content_revision
+        chapter_revisions = [(first.id, first.content_revision), (second.id, second.content_revision)]
+
+    def forbidden_extractor():
+        pytest.fail("Directly accepted prose must not be sent to Extractor")
+
+    client.app.dependency_overrides[get_extractor_client] = forbidden_extractor
+    finalized = []
+    for chapter_id, revision in chapter_revisions:
+        result = client.post(f"/api/v1/chapters/{chapter_id}/v3/accept",
+                             headers={**auth_headers, "If-Match": str(revision)},
+                             json={"override_checker": True, "allow_short_draft": True}).raise_for_status().json()
+        assert result["chapter"]["archive"]["status"] == "direct"
+        finalized.append(result["chapter"])
+    accepted = finalized[0]
+
+    with database.SessionLocal() as db:
+        first = db.get(Chapter, accepted["id"])
+        refresh = JobRun(chapter_id=first.id, kind="reader", phase="selecting_memory",
+                         chapter_write_generation=first.write_generation,
+                         model_binding_snapshot={"protocol_version": "production-input-v4"})
+        db.add(refresh)
+        db.commit()
+        refresh_id, generation = refresh.id, first.write_generation
+
+    deletion = client.delete(f"/api/v1/characters/{character_id}",
+                             headers={**auth_headers, "If-Match": str(character_revision)})
+    assert deletion.status_code == 204
+    chapter_url = f"/api/v1/chapters/{accepted['id']}"
+    chapter = client.get(chapter_url, headers=auth_headers).raise_for_status().json()
+    assert (chapter["status"], chapter["archive"]["status"], chapter["draft_text"]) == ("finalized", "direct", body)
+    assert chapter["character_links"] == []
+    assert chapter["content_revision"] == accepted["content_revision"] + 1
+    legacy = client.post(f"{chapter_url}/archive/retry",
+                         headers={**auth_headers, "If-Match": str(chapter["content_revision"])})
+    assert legacy.status_code == 409
+    assert legacy.json()["detail"]["code"] == "archive_not_applicable"
+
+    with database.SessionLocal() as db:
+        assert db.get(Chapter, accepted["id"]).write_generation == generation + 1
+        assert db.get(JobRun, refresh_id).phase == "cancelled"
+        package = export_project_package(db, db.get(Book, book_id))
+        restored, warnings = import_project_package(db, package)
+        assert not warnings
+        db.flush()
+        chapters = db.scalars(select(Chapter).where(Chapter.book_id == restored.id).order_by(Chapter.index)).all()
+        assert [(row.index, row.status, row.archive_status) for row in chapters[:2]] == [
+            (1, "finalized", "direct"), (2, "finalized", "direct"),
+        ]
+        assert chapters[0].draft_text == body and not chapters[0].character_links
+        context = build_inspiration_context(db, chapters[2], title="", bible="", pacing_boundary="",
+                                            selected_character_ids=[])
+        assert context.mode == "continuation"
+        assert set(context.source_chapter_indexes.values()) == {1, 2}
+        assert body in context.user_message
 
 
 @pytest.mark.parametrize("kind,phase", [("reader", "selecting_memory"), ("check", "checking"),

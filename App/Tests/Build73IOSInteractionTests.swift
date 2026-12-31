@@ -65,6 +65,8 @@ func makeChapter() throws -> Chapter {
             checks += 1
             if !result() { throw Failure(reason: reason) }
         }
+        try expect(V2DeskChapterFace.allCases.map(\.rawValue) == ["intent", "manuscript", "background", "evidence"],
+            "Tabs and swipe pages must keep the same chapter face order and stable identifiers")
         func settle() async { for _ in 0..<25 { await Task.yield() } }
         let session = AppSession(), workspace = WorkspaceStore(), editor = ChapterEditorStore()
         let actions = V2IOSChapterActionCoordinator()

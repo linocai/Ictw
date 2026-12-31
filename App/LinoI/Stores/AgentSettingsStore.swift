@@ -15,6 +15,9 @@ final class AgentSettingsStore: ObservableObject {
 
     private var personaReadID = UUID()
     private var modelReadID = UUID()
+    private var globalModelReadID = UUID()
+    private var globalReaderReadID = UUID()
+    private var bookReaderReadID = UUID()
     private var settingOperations: [String: UUID] = [:]
 
     private let session: AppSession
@@ -33,8 +36,18 @@ final class AgentSettingsStore: ObservableObject {
             let allPersonas: [AgentPersona] = try await session.api.request("/agent-personas")
             personas = allPersonas.filter { !Self.legacyRoles.contains($0.agentRole) }
             profiles = try await session.api.request("/llm_profiles")
+            let modelReadID = UUID()
+            let readerReadID = globalReaderReadID
+            globalModelReadID = modelReadID
             let allBindings: [AgentBinding] = try await session.api.request("/agent-model-bindings")
-            bindings = allBindings.filter { !Self.legacyRoles.contains($0.agentRole) }
+            if globalModelReadID == modelReadID {
+                var values = allBindings.filter { !Self.legacyRoles.contains($0.agentRole) }
+                if readerReadID != globalReaderReadID {
+                    values.removeAll { $0.agentRole == "reader" }
+                    values.append(contentsOf: bindings.filter { $0.agentRole == "reader" })
+                }
+                bindings = values
+            }
             sync.markOnline()
         } catch {
             if case APIError.transport = error { sync.markOffline() }
@@ -151,11 +164,18 @@ final class AgentSettingsStore: ObservableObject {
         if bookModelBindingsBookID != bookID {
             bookModelBindings = []
             bookModelBindingsBookID = bookID
+            bookReaderReadID = UUID()
         }
+        let readerReadID = bookReaderReadID
         do {
             let values: [BookAgentModelBinding] = try await session.api.request("/books/\(bookID)/agent-model-bindings")
             guard modelReadID == readID, session.bookContextID == bookContext, session.currentBook?.id == bookID, bookModelBindingsBookID == bookID else { return false }
-            bookModelBindings = values.filter { !Self.legacyRoles.contains($0.agentRole) }
+            var visible = values.filter { !Self.legacyRoles.contains($0.agentRole) }
+            if readerReadID != bookReaderReadID {
+                visible.removeAll { $0.agentRole == "reader" }
+                visible.append(contentsOf: bookModelBindings.filter { $0.agentRole == "reader" })
+            }
+            bookModelBindings = visible
             sync.markOnline()
             return true
         } catch {
@@ -183,9 +203,11 @@ final class AgentSettingsStore: ObservableObject {
             )
             guard settingOperations[operationKey] == operationID, session.bookContextID == bookContext, session.currentBook?.id == bookID, bookModelBindingsBookID == bookID else { return false }
             modelReadID = UUID()
+            if role == "reader" { bookReaderReadID = UUID() }
             replaceBookModelBinding(saved, bookID: bookID)
             sync.markOnline()
-            return true
+            if role == "writer" { await refreshBookReaderBinding() }
+            return session.bookContextID == bookContext && settingOperations[operationKey] == operationID
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
                 await sync.recordWriteConflict(kind: .modelBinding, id: role, path: "/books/\(bookID)/agent-model-bindings/\(role)", method: "PUT", readPath: "/books/\(bookID)/agent-model-bindings/\(role)", readStrategy: .direct, baseRevision: revision ?? 0, payload: binding, baseSnapshot: base, error: conflict, api: session.api)
@@ -211,6 +233,7 @@ final class AgentSettingsStore: ObservableObject {
             )
             guard session.bookContextID == bookContext, settingOperations[operationKey] == operationID else { return false }
             modelReadID = UUID()
+            if role == "reader" || role == "writer" { bookReaderReadID = UUID() }
             return await loadBookModelBindings(bookID: bookID)
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
@@ -228,6 +251,58 @@ final class AgentSettingsStore: ObservableObject {
             bookModelBindings[index] = binding
         } else {
             bookModelBindings.append(binding)
+        }
+    }
+
+    private func refreshBookReaderBinding() async {
+        guard let bookID = session.currentBook?.id, bookModelBindingsBookID == bookID else { return }
+        let context = session.bookContextID
+        let readID = UUID()
+        bookReaderReadID = readID
+        do {
+            let reader: BookAgentModelBinding = try await session.api.request("/books/\(bookID)/agent-model-bindings/reader")
+            guard bookReaderReadID == readID, session.bookContextID == context,
+                  bookModelBindingsBookID == bookID, reader.agentRole == "reader" else { return }
+            replaceBookModelBinding(reader, bookID: bookID)
+        } catch {
+            guard bookReaderReadID == readID, session.bookContextID == context else { return }
+            session.notices.publish(error)
+        }
+    }
+
+    private func refreshGlobalReaderBinding() async {
+        let readID = UUID()
+        globalReaderReadID = readID
+        do {
+            let reader: AgentBinding = try await session.api.request("/agent-model-bindings/reader")
+            guard globalReaderReadID == readID, reader.agentRole == "reader" else { return }
+            replaceGlobalModelBinding(reader)
+        } catch {
+            guard globalReaderReadID == readID else { return }
+            session.notices.publish(error)
+        }
+    }
+
+    private func replaceGlobalModelBinding(_ binding: AgentBinding) {
+        if let index = bindings.firstIndex(where: { $0.agentRole == binding.agentRole }) {
+            bindings[index] = binding
+        } else {
+            bindings.append(binding)
+        }
+    }
+
+    private func applyGlobalModelSave(_ binding: AgentBinding) async {
+        guard bindings.first(where: { $0.agentRole == binding.agentRole })
+            .map({ $0.contentRevision <= binding.contentRevision }) ?? true else { return }
+        globalModelReadID = UUID()
+        if binding.agentRole == "reader" { globalReaderReadID = UUID() }
+        replaceGlobalModelBinding(binding)
+        if binding.agentRole == "writer" {
+            async let global: Void = refreshGlobalReaderBinding()
+            async let book: Void = refreshBookReaderBinding()
+            _ = await (global, book)
+        } else if binding.agentRole == "reader" {
+            await refreshBookReaderBinding()
         }
     }
 
@@ -316,11 +391,7 @@ final class AgentSettingsStore: ObservableObject {
             // field", so reusing AgentBindingPayload here would wipe settings
             // the caller never intended to touch.
             let binding: AgentBinding = try await session.api.request("/agent-model-bindings/\(role)", method: "PATCH", body: payload, ifMatch: revision)
-            if let idx = bindings.firstIndex(where: { $0.agentRole == role }) {
-                bindings[idx] = binding
-            } else {
-                bindings.append(binding)
-            }
+            await applyGlobalModelSave(binding)
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
                 await sync.recordWriteConflict(
@@ -360,8 +431,7 @@ final class AgentSettingsStore: ObservableObject {
                 "/agent-model-bindings/\(role)", method: "PATCH", body: payload,
                 ifMatch: current.contentRevision
             )
-            if let index = bindings.firstIndex(where: { $0.agentRole == role }) { bindings[index] = binding }
-            else { bindings.append(binding) }
+            await applyGlobalModelSave(binding)
             session.notices.publish("\(role == "writer" ? "写作" : "检查")已启用质量优先推理。")
             return true
         } catch {
@@ -394,11 +464,7 @@ final class AgentSettingsStore: ObservableObject {
         )
         do {
             let binding: AgentBinding = try await session.api.request("/agent-model-bindings/\(role)", method: "PATCH", body: payload, ifMatch: current.contentRevision)
-            if let idx = bindings.firstIndex(where: { $0.agentRole == role }) {
-                bindings[idx] = binding
-            } else {
-                bindings.append(binding)
-            }
+            await applyGlobalModelSave(binding)
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
                 await sync.recordWriteConflict(
@@ -427,11 +493,7 @@ final class AgentSettingsStore: ObservableObject {
         )
         do {
             let binding: AgentBinding = try await session.api.request("/agent-model-bindings/\(role)", method: "PATCH", body: payload, ifMatch: current.contentRevision)
-            if let idx = bindings.firstIndex(where: { $0.agentRole == role }) {
-                bindings[idx] = binding
-            } else {
-                bindings.append(binding)
-            }
+            await applyGlobalModelSave(binding)
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
                 await sync.recordWriteConflict(

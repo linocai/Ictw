@@ -144,6 +144,8 @@ private struct V211StoreHTTPTests {
         let tests: [(String, @MainActor () async throws -> Void)] = [
             ("3.0 Writer publishes checking prose and rechecks the same draft", visibleWriterChecking),
             ("3.0 Reader background opens read-only and refreshes only by request", readerBackgroundFlow),
+            ("3.0 Reader settings refresh from the effective Writer without crossing books", readerBindingRefresh),
+            ("3.0 name clarification invalidates background and review inputs", nameClarificationInvalidation),
             ("3.0 cancelling a review preserves both job identity and local edits", cancelVisibleReview),
             ("3.0 accept finalizes the current revision directly", directAcceptance),
             ("Build75 quality preset writes once in the chosen scope and preserves failed settings", build75QualityPriority),
@@ -448,6 +450,79 @@ private struct V211StoreHTTPTests {
         try check(h.editor.currentChapter?.draftText == "作者在审稿期间修改的合成草稿。"
             && h.editor.currentChapter?.contentRevision == promoted && h.editor.saveState == .localDraft,
             "cancellation must preserve a newer local draft and its base revision")
+    }
+
+    @MainActor static func readerBindingRefresh() async throws {
+        let h = try await Harness("reader-binding-refresh")
+        let settings = AgentSettingsStore(session: h.session, sync: h.sync)
+        await settings.load()
+        let loaded = await settings.loadBookModelBindings(bookID: h.book.id)
+        try check(loaded, "load the current book model settings")
+        let primary = settings.profiles[0].id
+        let alternate = primary + "-alternate"
+        func globalReader() -> AgentBinding? { settings.bindings.first { $0.agentRole == "reader" } }
+        func bookReader() -> BookAgentModelBinding? { settings.bookModelBindings.first { $0.agentRole == "reader" } }
+        try check(globalReader()?.effectiveLLMProfileId == primary && bookReader()?.source == "default",
+            "Reader starts by following Writer")
+        await settings.bind(role: "writer", profileId: alternate)
+        try check(globalReader()?.effectiveLLMProfileId == alternate && bookReader()?.effectiveBinding?.llmProfileId == alternate
+            && bookReader()?.capabilities.reasoningEffortLevels == ["low", "high"],
+            "changing global Writer must refresh both Reader views with the current capabilities")
+        var writer = settings.bookModelBindings.first { $0.agentRole == "writer" }!.effectiveBinding!
+        writer.llmProfileId = primary
+        let saved = await settings.saveBookModelBinding(bookID: h.book.id, role: "writer", binding: writer)
+        try check(saved && globalReader()?.effectiveLLMProfileId == alternate
+            && bookReader()?.effectiveBinding?.llmProfileId == primary,
+            "changing the book Writer must refresh the same book's automatic Reader")
+        let cleared = await settings.clearBookModelBinding(bookID: h.book.id, role: "writer")
+        try check(cleared && bookReader()?.effectiveBinding?.llmProfileId == alternate,
+            "removing the book Writer override must restore the inherited Reader model")
+        await settings.bind(role: "reader", profileId: primary)
+        try check(bookReader()?.source == "global" && bookReader()?.effectiveBinding?.llmProfileId == primary,
+            "global Reader override must refresh the active book Reader row")
+
+        let oldPath = "/books/" + h.book.id + "/agent-model-bindings/reader"
+        let observed = try await fixture()
+        let previousReads = observed.requests.filter { $0.path == oldPath }.count
+        _ = try await fixture("config", ["reader_binding_read_gate": "reader-before-switch"])
+        let refresh = Task { await settings.bind(role: "reader", profileId: nil) }
+        try await eventually("old book Reader read is in flight") {
+            try await fixture().requests.filter { $0.path == oldPath }.count > previousReads
+        }
+        h.session.currentBook = observed.other_book
+        let secondLoaded = await settings.loadBookModelBindings(bookID: observed.other_book.id)
+        try check(secondLoaded, "new book settings loaded while the old read was held")
+        _ = try await fixture("release", ["gate": "reader-before-switch"])
+        await refresh.value
+        try check(settings.bookModelBindingsBookID == observed.other_book.id
+            && bookReader()?.source == "default" && bookReader()?.effectiveBinding?.llmProfileId == alternate,
+            "a delayed supplemental read must not replace the second book's settings")
+    }
+
+    @MainActor static func nameClarificationInvalidation() async throws {
+        let h = try await Harness("name-clarification", ["reader_background": "合成的已缓存前文。"])
+        await h.editor.loadReaderBackground()
+        _ = await h.editor.rerunChecker()
+        try check(h.editor.readerBackground?.stale == false && h.editor.checkerAppliesToVisibleDraft,
+            "the original inputs have current background and review")
+        _ = try await fixture("config", ["background_response_gate": "before-name-change"])
+        let prior = try await fixture().requests.filter { $0.path.hasSuffix("/v3/background") }.count
+        let oldBackground = Task { await h.editor.loadReaderBackground() }
+        try await eventually("old background read is in flight") {
+            try await fixture().requests.filter { $0.path.hasSuffix("/v3/background") }.count > prior
+        }
+        let saved = await h.editor.saveNameClarification(selectedCharacterIDs: [h.character.id], exemptedNames: ["虚构别名"])
+        try check(saved?.characterLinks.contains { $0.characterId == h.character.id } == true
+            && saved?.exemptedCharacterNames.contains("虚构别名") == true,
+            "explicit name decisions are saved on the current chapter")
+        _ = try await fixture("release", ["gate": "before-name-change"])
+        await oldBackground.value
+        try check(h.editor.readerBackground?.stale == true && !h.editor.checkerAppliesToVisibleDraft
+            && h.editor.checkerResult?.status == "stale", "the old background reply and review must stay stale after the edit")
+        let before = try await fixture().requests.filter { $0.method == "PATCH" }.count
+        _ = await h.editor.saveNameClarification(selectedCharacterIDs: [h.character.id], exemptedNames: ["虚构别名"])
+        let after = try await fixture().requests.filter { $0.method == "PATCH" }.count
+        try check(before == after, "saving the same decision again must not mutate the chapter")
     }
 
     @MainActor static func directAcceptance() async throws {

@@ -331,10 +331,17 @@ struct V2IOSChapterDeskView: View {
             } else if editor.currentChapter?.id == summary.id {
                 pageNavigation
                 TabView(selection: $face) {
-                    V2IOSIntentFace(focusedField: $focusedField).tag(V2DeskChapterFace.intent)
-                    V2IOSManuscriptFace(snapshot: snapshot, focusedField: $focusedField).tag(V2DeskChapterFace.manuscript)
-                    V2IOSEvidenceFace(snapshot: snapshot, actions: actions).tag(V2DeskChapterFace.evidence)
-                    V2IOSReaderBackgroundFace(actions: actions).tag(V2DeskChapterFace.background)
+                    ForEach(V2DeskChapterFace.allCases, id: \.self) { item in
+                        Group {
+                            switch item {
+                            case .intent: V2IOSIntentFace(focusedField: $focusedField)
+                            case .manuscript: V2IOSManuscriptFace(snapshot: snapshot, focusedField: $focusedField)
+                            case .background: V2IOSReaderBackgroundFace(actions: actions)
+                            case .evidence: V2IOSEvidenceFace(snapshot: snapshot, actions: actions)
+                            }
+                        }
+                        .tag(item)
+                    }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 .task(id: face) {

@@ -254,7 +254,10 @@ def delete_character(
         )
         invalidated_writer_jobs = invalidate_writer_inputs(db, affected_chapters)
         for chapter in affected_chapters:
-            invalidate_archive_if_input_changed(db, chapter, force=True)
+            # Dropping a link changes future inputs while the accepted text
+            # still serves as a direct source.
+            if chapter.status != "finalized" or chapter.archive_status != "direct":
+                invalidate_archive_if_input_changed(db, chapter, force=True)
             bump_content_revision(chapter)
         db.delete(character)
         db.flush()

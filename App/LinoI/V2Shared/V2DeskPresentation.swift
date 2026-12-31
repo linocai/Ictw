@@ -16,8 +16,7 @@ enum V2BibleWritingHint {
     """
 }
 
-/// The three chapter faces retain the same author-facing vocabulary on both
-/// platforms. macOS can show two at once; iOS pages between them.
+/// The case order defines both the iOS tabs and their swipe pages.
 enum V2DeskChapterFace: String, CaseIterable, Equatable, Sendable {
     case intent
     case manuscript

@@ -479,6 +479,13 @@ private struct V2IOSBookModelEditor: View {
               let profile = agents.profiles.first(where: { $0.id == id }) else { return "未绑定" }
         return "\(profile.name) · \(profile.modelName)"
     }
+    private var bindingSource: String {
+        switch row?.source {
+        case "book": return "本书覆盖"
+        case "default" where role == "reader": return "自动跟随本书生效 Writer"
+        default: return "跟随全局"
+        }
+    }
 
     var body: some View {
         Form {
@@ -489,7 +496,7 @@ private struct V2IOSBookModelEditor: View {
                 Button("重新加载") { Task { await load() } }
             } else {
                 Section("实际生效") {
-                    LabeledContent("来源", value: row?.source == "book" ? "本书覆盖" : "跟随全局")
+                    LabeledContent("来源", value: bindingSource)
                     LabeledContent("模型", value: selectedProfileName)
                     if let thinking = row?.effectiveBinding?.effectiveThinkingEnabled {
                         LabeledContent("深度思考", value: thinking ? "开启" : "关闭")

@@ -788,6 +788,13 @@ private struct V2MacBookModelSettings: View {
         guard let profile = agents.profiles.first(where: { $0.id == id }) else { return "模型资料未载入" }
         return "\(profile.name) · \(profile.modelName)"
     }
+    private var bindingSource: String {
+        switch row?.source {
+        case "book": return "本书覆盖"
+        case "default" where selectedRole == "reader": return "自动跟随本书生效 Writer"
+        default: return "跟随全局"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -822,7 +829,7 @@ private struct V2MacBookModelSettings: View {
             Picker("角色", selection: $selectedRole) { ForEach(roles, id: \.self) { Text($0.v2AgentLabel).tag($0) } }
                 .pickerStyle(.segmented).disabled(saving)
             HStack {
-                Text(row?.source == "book" ? "本书覆盖" : "跟随全局").font(V2DeskType.control(11.5, weight: .medium))
+                Text(bindingSource).font(V2DeskType.control(11.5, weight: .medium))
                 Spacer()
                 Text("实际：\(effectiveName)").font(V2DeskType.control(11.5)).foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme)).lineLimit(1)
             }

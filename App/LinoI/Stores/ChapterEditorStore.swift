@@ -1058,17 +1058,24 @@ final class ChapterEditorStore: ObservableObject {
         selectedCharacterIDs: [String] = [],
         exemptedNames: [String] = []
     ) async -> Chapter? {
-        guard var chapter = currentChapter else { return nil }
-        let links = Set(chapter.characterLinks.map(\.characterId)).union(selectedCharacterIDs)
+        guard var chapter = currentChapter, ChapterEditingPolicy.canEdit(chapter) else { return nil }
+        let currentLinks = Set(chapter.characterLinks.map(\.characterId))
+        let currentExemptions = Set(chapter.exemptedCharacterNames)
+        let links = currentLinks.union(selectedCharacterIDs)
+        let exemptions = currentExemptions.union(exemptedNames)
+        guard links != currentLinks || exemptions != currentExemptions else { return chapter }
         chapter.characterLinks = links.sorted().map(ChapterLink.init(characterId:))
-        chapter.exemptedCharacterNames = Array(
-            Set(chapter.exemptedCharacterNames).union(exemptedNames)
-        ).sorted()
+        chapter.exemptedCharacterNames = exemptions.sorted()
         currentChapter = chapter
-        guard let saved = await save() else { return nil }
+        localEditRevision &+= 1
+        markReaderBackgroundStale()
+        markCheckerStale()
+        preflightAcceptanceMessage = nil
+        clearTaskOutcome(chapterID: chapter.id)
         pendingExemptionNames = []
         currentValidationReason = nil
-        return saved
+        saveState = .unsaved
+        return await save()
     }
 
     /// Compatibility entry point for the older editor surface. It now saves

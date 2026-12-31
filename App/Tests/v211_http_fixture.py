@@ -79,6 +79,10 @@ def reset(options):
                      global_binding=dict(llm_profile_id=prefix + "-profile"), effective_binding=dict(llm_profile_id=prefix + "-profile"),
                      content_revision=None)] for item in (book, other_book)},
                  checker={}, job_calls={}, deleted_event_ids=[])
+    STATE["bindings"].append(dict(agent_role="reader", llm_profile_id=None, content_revision=7))
+    for rows in STATE["book_bindings"].values():
+        rows.append(dict(agent_role="reader", source="default", book_binding=None,
+                         global_binding=None, effective_binding=None, content_revision=None))
     if options.get("quality_capabilities"):
         caps = dict(thinking_toggle_supported=True, thinking_can_disable=True,
                     thinking_required=False, temperature_effective_when_thinking=False,
@@ -162,6 +166,24 @@ def job(chapter, phase=None, kind=None):
                                              manuscript_state=STATE["options"].get(
                                                  "build72_manuscript_state", "generated_candidate_retained")))
     return result
+
+
+def effective_reader_binding(global_reader, book_reader=None, book_writer=None):
+    global_writer = next(row for row in STATE["bindings"] if row["agent_role"] == "writer")
+    book_override = book_reader and book_reader["book_binding"]
+    configured = book_override or global_reader
+    writer = (book_writer and book_writer["book_binding"]) or global_writer
+    profile_id = configured.get("llm_profile_id") or writer.get("llm_profile_id")
+    levels = ["low", "high"] if profile_id and profile_id.endswith("-alternate") else ["high", "max"]
+    capabilities = dict(thinking_toggle_supported=True, reasoning_effort_levels=levels)
+    effective = dict(llm_profile_id=profile_id, effective_thinking_enabled=profile_id is not None,
+                     effective_reasoning_effort=levels[-1] if profile_id is not None else None)
+    if book_reader is None:
+        return dict(global_reader, effective_llm_profile_id=profile_id, capabilities=capabilities,
+                    effective_thinking_enabled=effective["effective_thinking_enabled"],
+                    effective_reasoning_effort=effective["effective_reasoning_effort"])
+    source = "book" if book_override else "global" if global_reader.get("llm_profile_id") else "default"
+    return dict(book_reader, source=source, global_binding=global_reader, effective_binding=effective, capabilities=capabilities)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -248,7 +270,9 @@ class Handler(BaseHTTPRequestHandler):
                 values = STATE[key]
                 identity = "id" if key == "profiles" else "agent_role"
                 if self.command == "GET":
-                    return self.send(200, values if not cid else next(item for item in values if item[identity] == cid))
+                    visible = [effective_reader_binding(row) if key == "bindings" and row["agent_role"] == "reader" else row
+                               for row in values]
+                    return self.send(200, visible if not cid else next(item for item in visible if item[identity] == cid))
                 status = options.get("settings_status", 200)
                 pause_at(options.get("settings_gate"))
                 if status != 200:
@@ -278,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
                     value["effective_reasoning_effort"] = value.get("reasoning_effort") if value["effective_thinking_enabled"] else None
                 value["content_revision"] += 1
                 returned = copy.deepcopy(value)
+                if key == "bindings" and cid == "reader":
+                    returned = effective_reader_binding(returned)
                 if options.get("settings_response") == "wrong_id":
                     returned[identity] = "wrong-resource"
                 if options.get("settings_response") == "malformed":
@@ -327,9 +353,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, value)
             if parts[0] == "books" and book and action.startswith("agent-model-bindings"):
                 values = STATE["book_bindings"][cid]
+                role = parts[-1] if len(parts) == 4 else None
                 if self.command == "GET":
-                    captured = copy.deepcopy(values if len(parts) == 3 else values[0])
-                    pause_at(options.get("book_bindings_read_gate"))
+                    writer = next(row for row in values if row["agent_role"] == "writer")
+                    global_reader = next(row for row in STATE["bindings"] if row["agent_role"] == "reader")
+                    visible = [effective_reader_binding(global_reader, row, writer) if row["agent_role"] == "reader" else row
+                               for row in values]
+                    captured = copy.deepcopy(visible if role is None else next(row for row in visible if row["agent_role"] == role))
+                    pause_at(options.get("reader_binding_read_gate" if role == "reader" else "book_bindings_read_gate"))
                     return self.send(200, captured)
                 status = options.get("settings_status", 200)
                 if status == 409:
@@ -338,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                         "submitted_revision": 0, "current_revision": 0}}})
                 if status != 200:
                     return self.send(status, {"detail": "synthetic book binding refused"})
-                value = values[0]
+                value = next(row for row in values if row["agent_role"] == role)
                 if options.get("strict_settings_revisions") and self.command == "PUT" and self.headers.get("If-Match") != f'"{value["content_revision"] or 0}"':
                     return self.send(409, {"detail": {"code": "write_conflict", "details": {
                         "resource_type": "book_setting", "resource_id": parts[-1],
