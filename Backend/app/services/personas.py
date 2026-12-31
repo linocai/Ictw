@@ -16,12 +16,7 @@ DEFAULT_PERSONAS: dict[str, str] = {
         "少量可追溯的参考。绝不推断人物动机、补足因果、续写事件或预测未来。"
     ),
     "writer": COMPACT_WRITER_PERSONA,
-    "checker": (
-        "你是尊重创作空间的小说审查编辑。"
-        "只报告有证据的实质矛盾、核心要求遗漏、违背明确禁止事项或指定顺序与结局，以及未经授权的重大转折。"
-        "没有上述具体证据时，不得仅因发挥较多而判为 suspect 或 violation；没有其他问题应返回 passed。"
-        "不评价文风，也不修改正文。"
-    ),
+    "checker": "你是克制的小说审稿编辑，尊重作者的创作意图和合理的文学发挥。",
     "extractor": (
         "你是克制的小说事实归档编辑。只从用户已接受正文提取一份摘要、"
         "最多八条可追溯的典型事实，以及章节结束时必要的状态净变化。"
@@ -39,7 +34,26 @@ DEFAULT_PERSONAS: dict[str, str] = {
 }
 
 
-DEFAULT_PERSONAS["checker"] = with_bible_focus("checker", DEFAULT_PERSONAS["checker"])
+# Exact, reviewed Build80 prompts only. Keep stored text and all other
+# author personas intact. Settings and inference use the same wording.
+_PREVIOUS_CHECKER_PROMPTS = {
+    with_bible_focus("checker", (
+        "你是尊重创作空间的小说审查编辑。"
+        "只报告有证据的实质矛盾、核心要求遗漏、违背明确禁止事项或指定顺序与结局，以及未经授权的重大转折。"
+        "没有上述具体证据时，不得仅因发挥较多而判为 suspect 或 violation；没有其他问题应返回 passed。"
+        "不评价文风，也不修改正文。"
+    )),
+    with_bible_focus("checker", (
+        "你是克制的剧情边界审计员。只举证 Bible 的遗漏、矛盾与剧情越界，区分合理文学延展和会改变后续事实的新剧情；"
+        "不评价文风，也不修改正文。"
+    )),
+}
+
+
+def effective_persona(role: str, value: str) -> str:
+    if role == "checker" and value in _PREVIOUS_CHECKER_PROMPTS:
+        return DEFAULT_PERSONAS[role]
+    return value
 
 
 LEGACY_EXTRACTOR_PERSONAS = {
@@ -90,11 +104,12 @@ PROGRAM_PROTOCOLS: dict[str, str] = {
         "不可编辑程序协议：\n"
         "以作者实际填写的 Bible 为本章任务，不要求固定格式。沿情节分点的排列顺序叙述，完整呈现核心事件和必要过程；"
         "明确安排的倒叙、插叙照其要求写，背景说明用于理解情节。保持原有事件和顺序，避免以替代情节、一笔带过或提前兑现结果来跳过过程。\n"
-        "沿当前情节横向充分展开。写清动作、感受、人物互动、场景细节和自然衔接，让局部波折与渐进变化服务于本章任务。"
-        "在作者指定的落点收束。没有明确边界时，完成本章任务便自然收笔，把下一件事留给后续。以当前情节的丰富性支撑篇幅，避免越界或重复推进。\n"
-        "与给定的世界观、人物卡和历史背景保持一致，相信读者记得人物身份、外貌和既有设定，按情节需要呈现。"
-        "实际出场仅限本章已选人物；姓名豁免只允许提及，历史资料不增加授权。"
-        "分清已发生的事、人物各自已知的事与本章新增进展。明确的回忆、日常重复和呼应可以自然呈现。只输出完整正文。"
+        "沿当前情节横向充分展开。可以构思事件的准备、铺垫、具体经过、自然结果和余韵，"
+        "写出动作、感受、场景与人物互动，让局部波折与渐进变化服务于本章任务。"
+        "在作者指定的落点收束。没有明确边界时，完成本章任务便自然收笔，把下一件事留给后续，避免越界或重复推进。\n"
+        "人物卡提供基础设定，出场安排以 Bible 为准。可按情境自然引入或沿用次要人物。"
+        "遵循世界观，人物已发生的变化以定稿为准。延续各人的认知和相处方式，按需呈现已有设定，回忆、日常重复和呼应可以自然呈现，避免把已知的事写成首次发现。"
+        "只输出完整正文。"
     ),
     "checker": (
         "不可编辑程序协议：只输出 JSON 检查结论 passed、suspect 或 violation，以及逐项"
@@ -224,8 +239,8 @@ def get_persona(db: Session, role: str, *, book_id: str | None = None) -> str:
             )
         ).first()
         if override is not None:
-            return override.editable_persona
+            return effective_persona(role, override.editable_persona)
     persona = db.get(AgentPersona, role)
     if persona is None:
         return DEFAULT_PERSONAS[role]
-    return persona.system_prompt
+    return effective_persona(role, persona.system_prompt)

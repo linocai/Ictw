@@ -550,15 +550,14 @@ def validate_checker_result(
 
 
 def validate_visible_checker_result(raw: Any, snapshot: dict[str, Any]) -> dict[str, Any]:
-    """Validate the concise v3 review and enforce program-owned identity checks."""
-    if not isinstance(raw, dict) or set(raw) not in ({"verdict", "issues"}, {"verdict", "issues", "name_uses"}):
+    """Validate the v3 story review without classifying names."""
+    if not isinstance(raw, dict) or set(raw) != {"verdict", "issues"}:
         raise CheckerValidationError("审稿返回字段不符合协议", reason_code="invalid_top_level")
     verdict = raw["verdict"]
     issues = raw["issues"]
-    name_uses = raw.get("name_uses", [])
     if (
         not isinstance(verdict, str) or verdict not in {"passed", "suspect", "violation"}
-        or not isinstance(issues, list) or not isinstance(name_uses, list)
+        or not isinstance(issues, list)
     ):
         raise CheckerValidationError("审稿结论或问题列表无效", reason_code="invalid_top_level")
 
@@ -576,38 +575,12 @@ def validate_visible_checker_result(raw: Any, snapshot: dict[str, Any]) -> dict[
     if verdict == "passed" and checked_issues:
         raise CheckerValidationError("passed 不能携带 issue", reason_code="invalid_verdict_issues")
 
-    hits = _checked_name_hits(snapshot)
-    sources = _catalog(snapshot)
-    normalized = {key: unicodedata.normalize("NFKC", sources[key]["text"]) for key in ("draft", "bible") if key in sources}
-    for hit in hits.values():
-        source = normalized.get(hit["source_id"], "")
-        start, end = hit["source_start"], hit["source_end"]
-        if not (0 <= start < end <= len(source) and source[start:end] == hit["text"]):
-            raise CheckerValidationError("姓名命中与冻结来源不一致", reason_code="invalid_name_catalog")
-    checked_uses = _checked_name_uses(name_uses, hits, snapshot)
-    identity_reasons: set[tuple[str, str]] = set()
-    for use in checked_uses:
-        classification = use["classification"]
-        if classification == "ordinary_word":
-            continue
-        hit = hits[use["hit_id"]]
-        kind = _identity_issue_required(hit, classification)
-        name = hit["text"]
-        if (kind, name) not in identity_reasons:
-            checked_issues.append({"kind": kind, "reason": _identity_reason(kind, name)})
-            identity_reasons.add((kind, name))
-        if classification == "character":
-            verdict = "violation"
-        elif verdict == "passed":
-            verdict = "suspect"
     if verdict != "passed" and not checked_issues:
         raise CheckerValidationError("suspect 或 violation 必须携带 issue", reason_code="invalid_verdict_issues")
 
     return {
         "verdict": verdict,
         "issues": checked_issues,
-        "name_uses": checked_uses,
-        "identity_issues": _safe_identity_issues(checked_uses, hits, snapshot),
         "input_fingerprint": snapshot["input_fingerprint"],
     }
 

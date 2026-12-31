@@ -1797,7 +1797,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     try expect(
         acceptedWithImpact == """
         这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
+        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
         新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         第 4、6 章的旧归档资料会标为失效。
         """,
@@ -1808,7 +1808,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     try expect(
         acceptedNoImpact == """
         这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
+        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
         新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         """,
         "accepted rewrite with a confirmed-empty impact must omit the fourth sentence entirely"
@@ -1817,7 +1817,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     let unaccepted = V2DeskRewriteConfirmation.message(isAccepted: false, affected: [], previewUnavailable: false)
     try expect(
         unaccepted == """
-        本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
+        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
         新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         """,
         "an unaccepted draft has no acceptance to lose, so the reopen sentence must not appear"
@@ -1827,7 +1827,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
     try expect(
         previewFailed == """
         这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。
+        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
         新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
         没能取到影响范围；这一章之后的旧归档资料可能失效。
         """,
@@ -1836,7 +1836,7 @@ private func testV2DeskRewriteConfirmationMessageCombinations() throws {
 
     try expect(V2DeskDeleteConfirmation.title == "删除这一章？", "delete confirmation must keep its exact dialog title")
     try expect(
-        V2DeskDeleteConfirmation.message == "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。",
+        V2DeskDeleteConfirmation.message == "这一章的正文、本章意图、标题、人物卡关联、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。",
         "delete confirmation body must state everything it destroys and that it cannot be undone"
     )
 }

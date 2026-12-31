@@ -699,23 +699,14 @@ def writing_reference_context(
     )
 
 
-def reader_author_context(chapter: Chapter, selected: list[Character], exemptions: list[str]) -> str:
-    """Render shared v4 author inputs without projecting archived state."""
-    allowed_names = "、".join(character.name for character in selected) or "（没有已选人物）"
-    exempted_names = "、".join(exemptions) or "（无）"
+def reader_author_context(chapter: Chapter, selected: list[Character]) -> str:
+    """The author's selection supplies reference material, never a cast list."""
     cards = "\n\n".join(
         f"## {character.name}（{character.role}）\n{character.fixed_profile}" for character in selected
     )
     return "\n\n".join([
         "# 世界观（原文）\n" + (chapter.book.world_setting or "（无）"),
-        (
-            "# 本章人物授权\n"
-            f"已选人物：{allowed_names}\n"
-            f"仅可提及的姓名豁免：{exempted_names}\n"
-            "已选人物可以出场或被提及，无需全部写入。姓名豁免只允许提及姓名。"
-            "按人物卡区分身份，前文及背景不会授予额外的出场、关系或状态。"
-        ),
-        "# 已选人物卡（固定设定原文）\n" + (cards or "（无）"),
+        "# 本章参考人物卡（原文）\n" + (cards or "（无）"),
     ])
 
 
@@ -1093,9 +1084,6 @@ def draft_violations(db: Session, chapter: Chapter, text: str, finish_reason: st
         violations.append(
             {"code": "minimum_length", "message": f"正文 {chars} 字，少于最低要求 {MIN_DRAFT_NONSPACE_CHARS} 字", "current_chars": chars}
         )
-    # Character mention decisions move to Checker ``name_uses``.  A raw name
-    # substring only creates a candidate for word-sense classification; it is
-    # not enough evidence to reject a draft or make a generic override unsafe.
     return violations
 
 

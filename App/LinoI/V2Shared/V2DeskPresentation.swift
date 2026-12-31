@@ -393,7 +393,7 @@ enum V2DeskRewriteConfirmation {
         if isAccepted {
             sentences.append("这一章会回到可编辑状态，本章已有的旧归档资料会失效。")
         }
-        sentences.append("本章意图、标题、出场人物、豁免名单与备注都会保留，只重写正文。")
+        sentences.append("本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。")
         sentences.append("新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。")
         if let cascade = V2DeskCascadeSentence.make(affected: affected, previewUnavailable: previewUnavailable) {
             sentences.append(cascade)
@@ -425,7 +425,7 @@ enum V2DeskReopenConfirmation {
 /// there is no partial-loss variant left to describe.
 enum V2DeskDeleteConfirmation {
     static let title = "删除这一章？"
-    static let message = "这一章的正文、本章意图、标题、出场人物、豁免名单、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。"
+    static let message = "这一章的正文、本章意图、标题、人物卡关联、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。"
 }
 
 /// A deliberately narrow, read-only bridge. Platform views assemble it from
@@ -672,7 +672,6 @@ enum V2DeskPresentation {
             if stage == .acceptance {
                 switch code {
                 case "checker_override_required": return .acceptWithWarning
-                case "checker_identity_check_required": return .rerunChecker
                 default: return .none
                 }
             }
@@ -793,7 +792,6 @@ enum V2DeskPresentation {
                 let action: V2DeskPrimaryAction?
                 switch code {
                 case "checker_override_required": action = .acceptWithWarning
-                case "checker_identity_check_required": action = .rerunChecker
                 default: action = nil
                 }
                 return V2DeskTaskBanner(kind: .generationFailed, tone: .danger,

@@ -839,11 +839,6 @@ def _input_fingerprint(snapshot: dict[str, Any]) -> str:
     """Fingerprint every frozen dependency after a candidate draft is bound."""
     if snapshot["protocol_version"] == PRODUCTION_INPUT_V4:
         payload = {key: value for key, value in snapshot.items() if key != "input_fingerprint"}
-        # Unselected role/profile fields are only displayed in repair choices.
-        # IDs and names are the frozen inputs to name-use classification.
-        payload["known_characters"] = [
-            {"id": item["id"], "name": item["name"]} for item in snapshot["known_characters"]
-        ]
         return _sha256(_stable_json(payload))
     payload = {
         "protocol_version": snapshot["protocol_version"],
@@ -878,30 +873,18 @@ def freeze_reader_input(
     """Freeze v4 author inputs and Reader background for the visible draft."""
     selected = reader_selected_characters(chapter)
     selected_payload = _selected_payload(selected)
-    exemptions = normalized_exemptions(chapter.exempted_character_names or [])
-    selected_ids = [character.id for character in selected]
-    known = _all_characters(db, chapter)
     reference = "\n\n".join([
-        reader_author_context(chapter, selected, exemptions),
+        reader_author_context(chapter, selected),
         "# 前文背景（仅供承接参考）\n" + (background or "（无）"),
     ])
     catalog = [
         _catalog_entry("draft", "draft", draft_text),
         _catalog_entry("bible", "bible", chapter.user_prompt),
         _catalog_entry("world", "world", chapter.book.world_setting),
-        _catalog_entry("authorization", "authorization", _stable_json({
-            "selected_character_ids": selected_ids, "exempted_names": exemptions,
-        })),
     ]
     catalog.extend(_catalog_entry("character", f"character:{card['id']}", _stable_json(card)) for card in selected_payload)
     if background:
         catalog.append(_catalog_entry("history", "reader_background", background))
-    # Historical names are background information. Only occurrences in the
-    # current draft and Bible require a present-chapter identity decision.
-    hits = _name_hits(
-        [("draft", draft_text), ("bible", chapter.user_prompt)], known, set(selected_ids), set(exemptions),
-    )
-    groups, candidate_groups = _name_groups(hits, {"draft": draft_text, "bible": chapter.user_prompt})
     snapshot: dict[str, Any] = {
         "protocol_version": PRODUCTION_INPUT_V4,
         "chapter": {"id": chapter.id, "index": chapter.index, "title": chapter.title},
@@ -909,15 +892,10 @@ def freeze_reader_input(
         "bible": chapter.user_prompt,
         "world": chapter.book.world_setting,
         "selected_characters": selected_payload,
-        "known_characters": _selected_payload(known),
-        "normalized_exemptions": exemptions,
         "reference_context": reference,
         "reader_key": key,
         "reader_background": background,
         "source_catalog": catalog,
-        "name_hits": hits,
-        "name_groups": groups,
-        "name_candidate_groups": candidate_groups,
     }
     snapshot["input_fingerprint"] = _input_fingerprint(snapshot)
     return snapshot

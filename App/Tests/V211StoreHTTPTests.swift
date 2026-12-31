@@ -145,7 +145,7 @@ private struct V211StoreHTTPTests {
             ("3.0 Writer publishes checking prose and rechecks the same draft", visibleWriterChecking),
             ("3.0 Reader background opens read-only and refreshes only by request", readerBackgroundFlow),
             ("3.0 Reader settings refresh from the effective Writer without crossing books", readerBindingRefresh),
-            ("3.0 name clarification invalidates background and review inputs", nameClarificationInvalidation),
+            ("3.0 reference cards invalidate the background and review without exemptions", referenceCardInvalidation),
             ("3.0 cancelling a review preserves both job identity and local edits", cancelVisibleReview),
             ("3.0 accept finalizes the current revision directly", directAcceptance),
             ("Build75 quality preset writes once in the chosen scope and preserves failed settings", build75QualityPriority),
@@ -499,7 +499,7 @@ private struct V211StoreHTTPTests {
             "a delayed supplemental read must not replace the second book's settings")
     }
 
-    @MainActor static func nameClarificationInvalidation() async throws {
+    @MainActor static func referenceCardInvalidation() async throws {
         let h = try await Harness("name-clarification", ["reader_background": "合成的已缓存前文。"])
         await h.editor.loadReaderBackground()
         _ = await h.editor.rerunChecker()
@@ -511,16 +511,16 @@ private struct V211StoreHTTPTests {
         try await eventually("old background read is in flight") {
             try await fixture().requests.filter { $0.path.hasSuffix("/v3/background") }.count > prior
         }
-        let saved = await h.editor.saveNameClarification(selectedCharacterIDs: [h.character.id], exemptedNames: ["虚构别名"])
-        try check(saved?.characterLinks.contains { $0.characterId == h.character.id } == true
-            && saved?.exemptedCharacterNames.contains("虚构别名") == true,
-            "explicit name decisions are saved on the current chapter")
+        let links = [ChapterLink(characterId: h.character.id)]
+        h.editor.setCharacterLinks(links)
+        let saved = await h.editor.save()
+        try check(saved?.characterLinks == links, "manual reference card selection is saved")
         _ = try await fixture("release", ["gate": "before-name-change"])
         await oldBackground.value
         try check(h.editor.readerBackground?.stale == true && !h.editor.checkerAppliesToVisibleDraft
             && h.editor.checkerResult?.status == "stale", "the old background reply and review must stay stale after the edit")
         let before = try await fixture().requests.filter { $0.method == "PATCH" }.count
-        _ = await h.editor.saveNameClarification(selectedCharacterIDs: [h.character.id], exemptedNames: ["虚构别名"])
+        h.editor.setCharacterLinks(links)
         let after = try await fixture().requests.filter { $0.method == "PATCH" }.count
         try check(before == after, "saving the same decision again must not mutate the chapter")
     }
@@ -2681,12 +2681,12 @@ private struct V211StoreHTTPTests {
                 "check_identity_issues": identityIssues,
             ])
             _ = await h.editor.rerunChecker()
-            try check(h.editor.visibleIdentityIssues.first?.candidates.count == 2, "manual Checker response must retain safe identity candidates")
+            try check(h.editor.checkerResult?.identityIssues.first?.candidates.count == 2, "manual Checker response must retain safe identity candidates")
             _ = try await fixture("config", ["job_phase": phase])
             await h.load(0)
             try check(h.editor.currentChapter?.status == "finalized", "manual Checker \(phase) must never change accepted prose into Writer work")
             try check(h.editor.checkerAppliesToVisibleDraft && h.editor.checkerResult?.isPassed == true, "manual Checker \(phase) must restore its visible result after a cold load")
-            try check(h.editor.visibleIdentityIssues.first?.candidates.map(\.characterId) == ["detective", "reporter"], "same-name choices must preserve server order and IDs")
+            try check(h.editor.checkerResult?.identityIssues.first?.candidates.map(\.characterId) == ["detective", "reporter"], "same-name choices must preserve server order and IDs")
             if phase == "failed" {
                 guard case .failed(_, _, .bibleChecking) = h.editor.writingPhase else {
                     throw HTTPTestFailure(description: "manual check failure must name the Checker stage")

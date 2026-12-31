@@ -17,16 +17,9 @@ from app.routers.chapter_responses import _chapter_read, _current_candidate
 from app.schemas.chapter import CheckerAcceptRequest, WriteJobStatus
 from app.services.archive_v2 import invalidate_archive_if_input_changed, invalidate_downstream_archives
 from app.services.character_state_projection import rebuild_book_projection
-from app.services.checker_validation import IDENTITY_ISSUE_KINDS
 from app.services.content_revisions import bump_content_revision, require_matching_revision
 from app.services.context import draft_fingerprint, draft_violations
-from app.services.production_context import (
-    PRODUCTION_INPUT_V4,
-    _all_characters,
-    _name_hits,
-    is_frozen_input_current,
-    normalized_exemptions,
-)
+from app.services.production_context import PRODUCTION_INPUT_V4, is_frozen_input_current
 from app.services.search_index import rebuild_book_search_index
 from app.services.write_jobs import TERMINAL_PHASES, WriteJob, WriteJobConflict, write_registry
 
@@ -57,7 +50,6 @@ def _current_review(db: Session, chapter: Chapter) -> dict | None:
         or result.get("status") == "unavailable"
         or verdict not in ("passed", "suspect", "violation")
         or not isinstance(issues, list)
-        or not isinstance(result.get("name_uses"), list)
     ):
         return None
     if (verdict == "passed" and issues) or (verdict != "passed" and not issues):
@@ -75,39 +67,7 @@ def _check_acceptance(db: Session, chapter: Chapter, payload: CheckerAcceptReque
             "violations": blocking,
         })
 
-    # Use the current name directory and chapter authorization even if this
-    # chapter has never had a candidate, review or Reader background.
-    hits = _name_hits(
-        [("draft", chapter.draft_text), ("bible", chapter.user_prompt)],
-        _all_characters(db, chapter),
-        {link.character_id for link in chapter.character_links},
-        set(normalized_exemptions(chapter.exempted_character_names)),
-    )
     review = _current_review(db, chapter)
-    if review is not None:
-        ordinary_ids = {
-            use["hit_id"] for use in review["name_uses"]
-            if isinstance(use, dict) and use.get("classification") == "ordinary_word"
-            and isinstance(use.get("hit_id"), str)
-        }
-        identity_failed = (
-            ordinary_ids != {hit["hit_id"] for hit in hits}
-            or len(review["name_uses"]) != len(hits)
-            or bool(review.get("identity_issues"))
-            or any(isinstance(issue, dict) and isinstance(issue.get("kind"), str)
-                   and issue["kind"] in IDENTITY_ISSUE_KINDS for issue in review["issues"])
-        )
-        if identity_failed:
-            raise HTTPException(status_code=409, detail={
-                "code": "accept_identity_unresolved",
-                "message": "正文或 Bible 含未解决的人物身份或授权问题，请调整人物选择、豁免或正文后复查",
-            })
-    if hits and review is None:
-        raise HTTPException(status_code=409, detail={
-            "code": "checker_identity_check_required",
-            "message": "正文或 Bible 含需要辨别的人名，请先完成有效复查。忽略审稿意见不能绕过人物授权",
-        })
-
     passed = review is not None and review["verdict"] == "passed"
     if not passed and not payload.override_checker:
         raise HTTPException(status_code=409, detail={

@@ -556,9 +556,9 @@ enum LinoErrorPresenter {
         case "write_running":
             return Entry(reason: "写作正在进行中", suggestion: "请等待当前任务完成后再试")
         case "unselected_characters_in_bible":
-            return Entry(reason: "本章剧情 Bible 出现了未选择人物", suggestion: "请勾选这些人物，或从 Bible 中移除相关描写")
+            return Entry(reason: "本章剧情 Bible 出现了未选择人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
         case "ambiguous_character_name":
-            return Entry(reason: "同书存在无法区分的重名人物", suggestion: "请先为重名人物改名或补充区分信息")
+            return Entry(reason: "同书存在无法区分的重名人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
         case "bible_empty":
             return Entry(reason: "本章剧情 Bible 不能为空", suggestion: "请先填写本章剧情 Bible")
         case "checker_override_required":
@@ -569,9 +569,9 @@ enum LinoErrorPresenter {
         // violations 明细 code（拼进 revision_failed 的 detail；单独枚举以便任何
         // 按 code 查表的调用点复用同一口径）
         case "unselected_character":
-            return Entry(reason: "正文含未获准人物", suggestion: "可豁免这些人物后重试，或修改人物设定")
+            return Entry(reason: "正文含未获准人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
         case "ambiguous_character":
-            return Entry(reason: "正文含重名人物", suggestion: "请先为重名人物改名或补充区分信息")
+            return Entry(reason: "正文含重名人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
         case "word_count":
             return Entry(reason: "正文未达到最低 4000 字", suggestion: "请补充本章剧情后重新生成")
         case "empty_body":

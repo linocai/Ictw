@@ -30,7 +30,7 @@ from app.services.model_capabilities import (
     supports_reader_thinking,
     temperature_sendable,
 )
-from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, settings_program_protocol
+from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, effective_persona, settings_program_protocol
 from app.services.content_revisions import bump_content_revision, require_matching_revision
 
 router = APIRouter(tags=["settings"])
@@ -127,7 +127,7 @@ def list_personas(db: Session = Depends(get_db)) -> list[dict[str, object]]:
 
 
 def _persona_response(role: str, persona: AgentPersona | None) -> dict[str, object]:
-    editable_persona = persona.system_prompt if persona is not None else DEFAULT_PERSONAS[role]
+    editable_persona = effective_persona(role, persona.system_prompt) if persona is not None else DEFAULT_PERSONAS[role]
     return {
         "agent_role": role,
         "system_prompt": editable_persona,

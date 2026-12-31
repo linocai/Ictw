@@ -32,8 +32,6 @@ final class ChapterEditorStore: ObservableObject {
     @Published private(set) var staleCheckedSnapshot: CheckedDraftSnapshot?
     @Published private(set) var restoredLocalDraft = false
     /// Names the last preflight/job failure reported as unauthorized-but-present.
-    /// Non-empty exactly when the editor should offer "本章豁免并重试".
-    @Published private(set) var pendingExemptionNames: [String] = []
     /// Backend-declared Checker object identity. This is never inferred from
     /// parent_job_id because visible prose may have originated from Writer.
     @Published private(set) var checkerTarget: String?
@@ -81,14 +79,6 @@ final class ChapterEditorStore: ObservableObject {
 
     var canCancelJob: Bool {
         writingPhase.isGenerating && activeJobID != nil
-    }
-
-    /// Identity choices are valid only when they were returned for the text
-    /// presently on screen. Hidden generated candidates never reach this
-    /// property, so a clarification card cannot reveal or act on them.
-    var visibleIdentityIssues: [CheckerIdentityIssue] {
-        guard checkerAppliesToVisibleDraft else { return [] }
-        return checkerResult?.identityIssues ?? []
     }
 
     var staleCheckerChangedRanges: [Range<String.Index>] {
@@ -184,7 +174,6 @@ final class ChapterEditorStore: ObservableObject {
         preflightAcceptanceMessage = nil
         staleCheckedSnapshot = nil
         restoredLocalDraft = false
-        pendingExemptionNames = []
         checkerTarget = nil
         latestTaskJobID = nil
         protectsPreJobCheckerFailure = false
@@ -308,7 +297,6 @@ final class ChapterEditorStore: ObservableObject {
             }
             sync.markOnline()
             staleCheckedSnapshot = cache.loadCheckedSnapshot(chapterId: remote.id)
-            pendingExemptionNames = []
             currentValidationReason = nil
             if pollingChapterId != remote.id {
                 writingPhase = .idle
@@ -322,7 +310,6 @@ final class ChapterEditorStore: ObservableObject {
                outcome.isPreJobCheckerFailure, outcome.checkerTarget == "visible_draft" {
                 writingPhase = outcome.phase
                 currentValidationReason = outcome.validationReason
-                pendingExemptionNames = outcome.pendingExemptionNames
                 checkerTarget = outcome.checkerTarget
                 protectsPreJobCheckerFailure = true
                 supersededCheckerJobID = outcome.supersededJobID
@@ -343,7 +330,6 @@ final class ChapterEditorStore: ObservableObject {
                outcome.checkerTarget != "generated_candidate", outcome.phase.currentStage != .extraction {
                 writingPhase = outcome.phase
                 currentValidationReason = outcome.validationReason
-                pendingExemptionNames = outcome.pendingExemptionNames
                 checkerTarget = outcome.checkerTarget
                 protectsPreJobCheckerFailure = outcome.isPreJobCheckerFailure
                 supersededCheckerJobID = outcome.supersededJobID
@@ -632,7 +618,6 @@ final class ChapterEditorStore: ObservableObject {
         let operationID = beginAction()
         let startingRevision = localEditRevision
         let replace = !chapter.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chapter.status == "writing"
-        pendingExemptionNames = []
         currentValidationReason = nil
         preflightAcceptanceMessage = nil
         guard let saved = await save(),
@@ -650,7 +635,6 @@ final class ChapterEditorStore: ObservableObject {
         guard let saved = await save(),
               actionIsCurrent(operationID, chapterID: chapter.id, revision: startingRevision) else { return nil }
         let noticeLocation = noticeLocation(for: saved)
-        pendingExemptionNames = []
         currentValidationReason = nil
         preflightAcceptanceMessage = nil
         ChapterTaskOutcomeStore.clear(chapterID: saved.id)
@@ -842,7 +826,6 @@ final class ChapterEditorStore: ObservableObject {
         previous.title != current.title || previous.userPrompt != current.userPrompt
             || previous.authorNote != current.authorNote
             || previous.characterLinks.map(\.characterId).sorted() != current.characterLinks.map(\.characterId).sorted()
-            || previous.exemptedCharacterNames.sorted() != current.exemptedCharacterNames.sorted()
     }
 
     func refreshTaskStatus() async -> Chapter? {
@@ -1037,54 +1020,6 @@ final class ChapterEditorStore: ObservableObject {
         if cache.saveCheckedSnapshot(snapshot) { staleCheckedSnapshot = snapshot }
     }
 
-    /// Keeps legacy editor surfaces and persisted task recovery in step with
-    /// the current visible Checker result. The detailed V2 card reads
-    /// `visibleIdentityIssues`; this name list remains only as a safe
-    /// compatibility fallback for backends that predate identity rows.
-    private func updatePendingIdentityNames(
-        from result: CheckerResult?,
-        additionalNames: [String] = []
-    ) {
-        let resultNames = result?.identityIssues.map(\.name) ?? []
-        pendingExemptionNames = Array(Set(resultNames + additionalNames)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-            .sorted()
-    }
-
-    /// Saves an explicit identity decision. It never restarts Writer or
-    /// Checker: after the author selects a character or marks a word as an
-    /// exemption, the next action remains their deliberate choice.
-    func saveNameClarification(
-        selectedCharacterIDs: [String] = [],
-        exemptedNames: [String] = []
-    ) async -> Chapter? {
-        guard var chapter = currentChapter, ChapterEditingPolicy.canEdit(chapter) else { return nil }
-        let currentLinks = Set(chapter.characterLinks.map(\.characterId))
-        let currentExemptions = Set(chapter.exemptedCharacterNames)
-        let links = currentLinks.union(selectedCharacterIDs)
-        let exemptions = currentExemptions.union(exemptedNames)
-        guard links != currentLinks || exemptions != currentExemptions else { return chapter }
-        chapter.characterLinks = links.sorted().map(ChapterLink.init(characterId:))
-        chapter.exemptedCharacterNames = exemptions.sorted()
-        currentChapter = chapter
-        localEditRevision &+= 1
-        markReaderBackgroundStale()
-        markCheckerStale()
-        preflightAcceptanceMessage = nil
-        clearTaskOutcome(chapterID: chapter.id)
-        pendingExemptionNames = []
-        currentValidationReason = nil
-        saveState = .unsaved
-        return await save()
-    }
-
-    /// Compatibility entry point for the older editor surface. It now saves
-    /// the explicit exemption only; automatic regeneration was the dead path
-    /// that made a name decision look like a different writing action.
-    func exemptAndRetry() async -> Chapter? {
-        await saveNameClarification(exemptedNames: pendingExemptionNames)
-    }
-
     func reopen() async -> Chapter? {
         guard let chapter = currentChapter else { return nil }
         let operationID = beginAction()
@@ -1202,7 +1137,6 @@ final class ChapterEditorStore: ObservableObject {
             } else if currentChapter?.status == "writing" {
                 setCurrentChapterStatus("draft_ready", chapterId: chapter.id)
             }
-            pendingExemptionNames = []
             return currentChapter
         } catch {
             session.notices.publish(error)
@@ -1613,7 +1547,6 @@ final class ChapterEditorStore: ObservableObject {
         let result = status.visibleCheckerResult
         checkerResult = result
         checkerAppliesToVisibleDraft = result != nil
-        updatePendingIdentityNames(from: result)
         saveCheckedSnapshotIfCurrent(result, chapter: currentChapter)
     }
 
@@ -1655,14 +1588,10 @@ final class ChapterEditorStore: ObservableObject {
         let stage = Self.failureStage(from: status)
         writingPhase = .failed(code: status.errorCode, message: presented.message, stage: stage)
         currentValidationReason = Self.validationReason(from: status.violations)
-        let violationNames = status.violations?
-            .filter { ["unselected_character", "ambiguous_character", "uncertain_character"].contains($0.code) }
-            .flatMap { $0.names ?? [] } ?? []
-        updatePendingIdentityNames(from: status.visibleCheckerResult, additionalNames: violationNames)
         if let chapter = currentChapter {
             ChapterTaskOutcomeStore.save(
                 phase: writingPhase, chapter: chapter, validationReason: currentValidationReason,
-                pendingExemptionNames: pendingExemptionNames, jobID: status.jobId, checkerTarget: status.checkerTarget
+                jobID: status.jobId, checkerTarget: status.checkerTarget
             )
         }
         let location = currentChapter.map(noticeLocation(for:)) ?? ""
@@ -1694,7 +1623,6 @@ final class ChapterEditorStore: ObservableObject {
             action: action
         )
         guard actionIsCurrent(operationID, chapterID: chapter.id, revision: revision) else { return }
-        pendingExemptionNames = []
         let code = LinoErrorPresenter.code(for: error)
         let isPreJobCheckerFailure = intendedStage == .bibleChecking
             && (LinoErrorPresenter.requiresModelSettings(code) || code == "reader_background_required")
@@ -1703,20 +1631,12 @@ final class ChapterEditorStore: ObservableObject {
             supersededCheckerJobID = latestTaskJobID
             stopPolling(for: chapter.id)
         }
-        if let payload = (error as? APIError)?.validationPayload {
-            let identityNames = payload.violations
-                .filter { ["unselected_character", "ambiguous_character", "uncertain_character"].contains($0.code) }
-                .flatMap { $0.names ?? [] }
-            let names = payload.code == "unselected_characters_in_bible" ? payload.names : identityNames
-            updatePendingIdentityNames(from: checkerAppliesToVisibleDraft ? checkerResult : nil, additionalNames: names)
-        }
         writingPhase = .failed(code: code, message: presented.message, stage: intendedStage)
         if let chapter = currentChapter {
             ChapterTaskOutcomeStore.save(
                 phase: writingPhase,
                 chapter: chapter,
                 validationReason: currentValidationReason,
-                pendingExemptionNames: pendingExemptionNames,
                 checkerTarget: intendedStage == .bibleChecking ? checkerTarget : nil,
                 isPreJobCheckerFailure: isPreJobCheckerFailure,
                 supersededJobID: isPreJobCheckerFailure ? supersededCheckerJobID : nil
@@ -2131,7 +2051,6 @@ final class ChapterEditorStore: ObservableObject {
         if taskKind == "reader" { readerBackgroundLoading = false }
         taskKind = nil
         currentValidationReason = nil
-        pendingExemptionNames = []
         checkerResult = nil
         checkerAppliesToVisibleDraft = false
         checkerTarget = nil
@@ -2206,7 +2125,7 @@ final class ChapterEditorStore: ObservableObject {
         case .failed, .cancelled:
             hadPersistedOutcome = true
         default:
-            hadPersistedOutcome = currentValidationReason != nil || !pendingExemptionNames.isEmpty
+            hadPersistedOutcome = currentValidationReason != nil
         }
         if hadPersistedOutcome {
             ChapterTaskOutcomeStore.clear(chapterID: chapterID)
@@ -2216,7 +2135,6 @@ final class ChapterEditorStore: ObservableObject {
         case .failed, .cancelled:
             writingPhase = .idle
             currentValidationReason = nil
-            pendingExemptionNames = []
         default:
             break
         }
@@ -2234,7 +2152,6 @@ struct ChapterPatchPayload: Encodable, Sendable {
     var unresolved_items: [JSONValue]
     var atomic_memories: [JSONValue]
     var character_links: [ChapterLink]
-    var exempted_character_names: [String]
 
     init(_ chapter: Chapter) {
         title = chapter.title
@@ -2247,7 +2164,6 @@ struct ChapterPatchPayload: Encodable, Sendable {
         unresolved_items = chapter.unresolvedItems
         atomic_memories = chapter.atomicMemories
         character_links = chapter.characterLinks
-        exempted_character_names = chapter.exemptedCharacterNames
     }
 }
 

@@ -132,7 +132,9 @@ def test_reader_key_covers_raw_chapter_task_card_and_effective_model(db):
     changes(source, "status", "draft_ready")
     changes(target, "title", "新标题")
     changes(target, "user_prompt", "观察窗框。")
-    changes(target, "exempted_character_names", ["柳舟"])
+    target.exempted_character_names = ["柳舟"]
+    db.flush()
+    assert key() == baseline
     changes(book, "world_setting", "灯在门外。")
     changes(character, "fixed_profile", "戴布帽。")
     changes(persona, "system_prompt", "核对后整理。")
@@ -190,7 +192,7 @@ def test_verified_background_can_be_read_and_reused_without_model(db):
     assert reader_background(db, target) == {"text": "第二次整理。", "stale": True}
 
 
-def test_v4_shares_raw_author_inputs_and_validates_current_names_without_archive(db, monkeypatch):
+def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeypatch):
     def avoid_archive(*args, **kwargs):
         pytest.fail("v4 consulted the archived state")
 
@@ -219,10 +221,14 @@ def test_v4_shares_raw_author_inputs_and_validates_current_names_without_archive
     assert snapshot["reference_context"] in message
     assert all(value in message for value in (book.world_setting, target.user_prompt, selected.fixed_profile, background))
     assert all(value not in message for value in (source.draft_text, target.draft_text, selected.id, unselected.fixed_profile))
-    assert {hit["text"] for hit in snapshot["name_hits"]} == {"孙琴", "张昭"}
-    duplicate = next(hit for hit in snapshot["name_hits"] if hit["text"] == "张昭")
-    assert len(duplicate["candidate_character_ids"]) == 2
-    assert duplicate["selected_character_ids"] == []
+    assert not {"known_characters", "name_hits", "name_groups", "name_candidate_groups", "normalized_exemptions"} & snapshot.keys()
+    assert message.endswith(target.user_prompt)
+    assert "人物授权" not in message and "豁免" not in message
+    assert message.index("不少于4000字") < message.index(target.user_prompt)
+    assert "去空白字符" not in message
+    unselected.name = "无关更名"
+    db.flush()
+    assert production_context.is_frozen_input_current(db, target, snapshot)
     catalog = {entry["id"]: entry["text"] for entry in snapshot["source_catalog"]}
     assert catalog["reader_background"] == background
     assert catalog["bible"] == target.user_prompt

@@ -16,12 +16,11 @@ from app.services.production_context import (
     _sha256,
     _stable_json,
     freeze_reader_input as make_snapshot,
-    normalized_exemptions,
     reader_selected_characters,
 )
 
 
-_READER_INPUT_VERSION = "reader-input-v1"
+_READER_INPUT_VERSION = "reader-input-v2"
 _HISTORY_HEADER = "# 本书前文定稿（按章序提供完整原文）"
 
 
@@ -40,7 +39,6 @@ def has_reader_history(db: Session, chapter: Chapter) -> bool:
 
 def _reader_input(db: Session, chapter: Chapter, *, render: bool) -> dict[str, Any]:
     selected = reader_selected_characters(chapter)
-    exemptions = normalized_exemptions(chapter.exempted_character_names or [])
     persona = get_persona(db, "reader", book_id=chapter.book_id)
     digest = hashlib.sha256()
     digest.update(_stable_json({
@@ -48,7 +46,6 @@ def _reader_input(db: Session, chapter: Chapter, *, render: bool) -> dict[str, A
         "book_id": chapter.book_id,
         "chapter": [chapter.id, chapter.index, chapter.title],
         "selected": [[item.id, item.name, item.role, item.fixed_profile] for item in selected],
-        "exemptions": exemptions,
         "world": chapter.book.world_setting,
         "bible": chapter.user_prompt,
         "system_prompt": reader_system_prompt(persona),
@@ -69,7 +66,7 @@ def _reader_input(db: Session, chapter: Chapter, *, render: bool) -> dict[str, A
             parts.append(f"## 第 {index} 章　{title}\n{text}")
     if render:
         parts.append(f"# 本章任务\n第 {chapter.index} 章　{chapter.title}\n\n## 本章 Bible（原文）\n{chapter.user_prompt}")
-        parts.append(reader_author_context(chapter, selected, exemptions))
+        parts.append(reader_author_context(chapter, selected))
 
     return {
         "key": digest.hexdigest(),
@@ -124,10 +121,7 @@ def reader_background(db: Session, chapter: Chapter, *, key: str | None = None) 
 def writer_message(snapshot: dict[str, Any]) -> str:
     return "\n\n".join([
         snapshot["reference_context"],
-        "# 本章剧情 Bible（原文，情节最高权威）\n"
-        f"标题：{snapshot['chapter']['title']}\n\n{snapshot['bible']}",
-        (
-            "# 输出要求\n"
-            "只输出完整小说正文。正文至少 4000 个去空白字符，自然结束，无产品字数上限。"
-        ),
+        "# 正文创作要求\n本章正文不少于4000字。合理分配篇幅，充分展开重要过程，让篇幅自然来自本章情节本身。",
+        f"# 本章标题\n{snapshot['chapter']['title']}",
+        "# 本章 Bible（作者原文）\n" + snapshot["bible"],
     ])

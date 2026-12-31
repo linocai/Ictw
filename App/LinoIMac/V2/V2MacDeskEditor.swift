@@ -466,7 +466,7 @@ private struct V2MacIntentFace: View {
                 .disabled(editor.currentChapter?.status == "finalized")
             Button("✦ 找方向") { onOpenSheet(.inspiration) }
                 .buttonStyle(V2MacDeskButton(kind: .secondary))
-            V2MacDeskSectionLabel(text: "本章出场人物")
+            V2MacDeskSectionLabel(text: "本章参考人物卡")
             if characters.characters.isEmpty {
                 Button("添加人物") { onOpenSheet(.people) }.buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
             } else {
@@ -553,7 +553,6 @@ private struct V2MacEvidenceFace: View {
                 .buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
                 .disabled(!canChangeCheckerState)
             }
-            nameClarification.disabled(!canChangeCheckerState)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -580,56 +579,6 @@ private struct V2MacEvidenceFace: View {
         }
     }
 
-    @ViewBuilder private var nameClarification: some View {
-        let issues = editor.visibleIdentityIssues
-        if !issues.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("请澄清姓名")
-                    .font(V2DeskType.control(12.5, weight: .medium))
-                Text("请明确选择出场人物，或标为本章普通词豁免。保存失败会保留当前选择。")
-                    .font(V2DeskType.control(11.5))
-                    .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                ForEach(issues) { issue in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(issue.name).font(V2DeskType.control(12, weight: .medium))
-                        if issue.candidates.isEmpty {
-                            Text("请到「本章意图」选择出场人物，或将它标为普通词。")
-                                .font(V2DeskType.control(11.5))
-                                .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                        } else {
-                            ForEach(issue.candidates) { candidate in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(candidate.name).font(V2DeskType.control(11.5, weight: .medium))
-                                    if !candidate.role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Text(candidate.role).font(V2DeskType.control(11))
-                                            .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                                    }
-                                    if !candidate.fixedProfile.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        Text(candidate.fixedProfile).lineLimit(2).font(V2DeskType.control(11))
-                                            .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                                    }
-                                    Button("选为这位人物") {
-                                        Task { _ = await editor.saveNameClarification(selectedCharacterIDs: [candidate.characterId]) }
-                                    }
-                                    .buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
-                                }
-                                .padding(7)
-                                .background(V2DeskPalette.color(.manuscriptPaper, scheme: colorScheme))
-                                .clipShape(RoundedRectangle(cornerRadius: 5))
-                            }
-                        }
-                        Button("标为普通词") {
-                            Task { _ = await editor.saveNameClarification(exemptedNames: [issue.name]) }
-                        }
-                        .buttonStyle(V2MacDeskButton(kind: .secondary, compact: true))
-                    }
-                }
-            }
-            .padding(10)
-            .background(V2DeskPalette.color(.rail, scheme: colorScheme))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        }
-    }
 }
 
 private struct V2MacEvidenceHeadline: View {

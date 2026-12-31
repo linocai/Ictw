@@ -21,7 +21,7 @@ from app.schemas.settings import (
 )
 from app.schemas.search import SearchResponse
 from app.services.archive_v2 import active_archive_revision, archive_health_summaries
-from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, settings_program_protocol
+from app.services.personas import AGENT_ROLES, DEFAULT_PERSONAS, effective_persona, settings_program_protocol
 from app.services.write_ownership import cancel_local_writer_jobs, chapters_for_book, invalidate_writer_inputs
 from app.services.content_revisions import (
     bump_content_revision,
@@ -53,9 +53,9 @@ def _book_persona_response(
     override: BookAgentPersona | None,
     global_persona: AgentPersona | None,
 ) -> dict[str, object]:
-    global_value = global_persona.system_prompt if global_persona is not None else DEFAULT_PERSONAS[role]
+    global_value = effective_persona(role, global_persona.system_prompt) if global_persona is not None else DEFAULT_PERSONAS[role]
     if override is not None:
-        source, effective = "book", override.editable_persona
+        source, effective = "book", effective_persona(role, override.editable_persona)
     elif global_persona is not None:
         source, effective = "global", global_value
     else:
@@ -63,7 +63,7 @@ def _book_persona_response(
     return {
         "agent_role": role,
         "source": source,
-        "book_persona": override.editable_persona if override is not None else None,
+        "book_persona": effective if override is not None else None,
         "global_persona": global_value,
         "default_persona": DEFAULT_PERSONAS[role],
         "effective_persona": effective,

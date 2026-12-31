@@ -51,7 +51,7 @@ struct V2IOSIntentFace: View {
                         .accessibilityHint(V2BibleWritingHint.text)
                 }
                 VStack(alignment: .leading, spacing: 9) {
-                    V2IOSSectionLabel(title: "本章出场人物")
+                    V2IOSSectionLabel(title: "本章参考人物卡")
                     V2IOSFlowLayout(spacing: 7) {
                         ForEach(characters.characters) { character in
                             Button { toggle(character) } label: {
@@ -182,55 +182,8 @@ struct V2IOSEvidenceFace: View {
                     .buttonStyle(.bordered)
                     .disabled(actions.busy || !actions.canMutate(editor: editor) || !sync.networkActionsAvailable)
                 }
-                nameClarification.disabled(actions.busy || !actions.canMutate(editor: editor) || !sync.networkActionsAvailable)
             }
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
-        }
-    }
-
-    @ViewBuilder private var nameClarification: some View {
-        let issues = editor.visibleIdentityIssues
-        if !issues.isEmpty {
-            VStack(alignment: .leading, spacing: 9) {
-                Text("请澄清姓名")
-                    .font(V2DeskType.control(12.5, weight: .medium))
-                Text("以下姓名尚未能安全判定。请明确选择出场人物，或标为本章普通词豁免；保存失败会保留此处选择。")
-                    .font(V2DeskType.control(11.5)).foregroundStyle(Color.secondary)
-                ForEach(issues) { issue in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(issue.name).font(V2DeskType.control(12, weight: .medium))
-                        if issue.candidates.isEmpty {
-                            Text("请到「本章意图」选择出场人物，或将它标为普通词。")
-                                .font(V2DeskType.control(11.5)).foregroundStyle(Color.secondary)
-                        } else {
-                            ForEach(issue.candidates) { candidate in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(candidate.name).font(V2DeskType.control(11.5, weight: .medium))
-                                    if !candidate.role.v2IOSTrimmed.isEmpty {
-                                        Text(candidate.role).font(V2DeskType.control(11)).foregroundStyle(Color.secondary)
-                                    }
-                                    if !candidate.fixedProfile.v2IOSTrimmed.isEmpty {
-                                        Text(candidate.fixedProfile).lineLimit(2)
-                                            .font(V2DeskType.control(11)).foregroundStyle(Color.secondary)
-                                    }
-                                    Button("选为这位人物") {
-                                        actions.run(editor: editor) { _ = await editor.saveNameClarification(selectedCharacterIDs: [candidate.characterId]) }
-                                    }
-                                    .buttonStyle(.bordered)
-                                }
-                                .padding(8)
-                                .v2IOSPaper(.rail)
-                            }
-                        }
-                        Button("标为普通词") {
-                            actions.run(editor: editor) { _ = await editor.saveNameClarification(exemptedNames: [issue.name]) }
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-            }
-            .padding(12)
-            .v2IOSPaper(.card)
         }
     }
 

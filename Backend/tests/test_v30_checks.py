@@ -84,7 +84,7 @@ def test_v3_checker_uses_reader_and_returns_natural_issues(client, auth_headers)
     result = check_visible(checker, "保留自定义审稿人格", snapshot, chapter["draft_text"])
     assert result == {
         "verdict": "violation", "issues": [{"kind": "ending_conflict", "reason": reason}],
-        "name_uses": [], "identity_issues": [], "input_fingerprint": snapshot["input_fingerprint"],
+        "input_fingerprint": snapshot["input_fingerprint"],
     }
     request = checker.requests[0]
     assert request["system"].startswith("保留自定义审稿人格")
@@ -101,7 +101,7 @@ def test_v3_checker_uses_reader_and_returns_natural_issues(client, auth_headers)
     ({"verdict": "passed", "issues": [{"kind": "plot", "reason": "出现矛盾。"}]}, "invalid_verdict_issues"),
     ({"verdict": "suspect", "issues": [{"kind": "plot", "reason": "  "}]}, "invalid_issue_values"),
     ({"verdict": "violation", "issues": [{"kind": "missing_requirement", "reason": "遗漏一个要求。"}]}, "empty_bible_cited"),
-    ({"verdict": "passed", "issues": [], "name_uses": [{"group_id": "g1", "classification": "ordinary_word", "reason": "普通词。"}]}, "unknown_group_id"),
+    ({"verdict": "passed", "issues": [], "name_uses": [{"group_id": "g1", "classification": "ordinary_word", "reason": "普通词。"}]}, "invalid_top_level"),
 ])
 def test_v3_checker_rejects_invalid_results(client, auth_headers, response, code):
     chapter = _make_chapter(client, auth_headers)
@@ -112,7 +112,7 @@ def test_v3_checker_rejects_invalid_results(client, auth_headers, response, code
     assert failure.value.reason_code == code
 
 
-def test_v3_checker_requires_name_group_coverage_and_exact_visible_text(client, auth_headers):
+def test_v3_checker_only_needs_exact_visible_text_even_with_card_name(client, auth_headers):
     chapter = _make_chapter(client, auth_headers, text="夏天渐渐过去。")
     with database.SessionLocal() as db:
         db.add(Character(book_id=chapter["book_id"], name="夏天"))
@@ -123,40 +123,29 @@ def test_v3_checker_requires_name_group_coverage_and_exact_visible_text(client, 
         check_visible(checker, "", snapshot, "另一份稿件。")
     assert failure.value.reason_code == "invalid_source_catalog"
     assert checker.requests == []
-    with pytest.raises(CheckerValidationError) as failure:
-        check_visible(checker, "", snapshot, chapter["draft_text"])
-    assert failure.value.reason_code == "missing_group_id"
-    assert "name_uses" in checker.requests[0]["schema"]["required"]
-    assert "【夏天】" in checker.requests[0]["user"]
+    assert check_visible(checker, "", snapshot, chapter["draft_text"])["verdict"] == "passed"
+    assert set(checker.requests[0]["schema"]["properties"]) == {"verdict", "issues"}
+    assert "待辨姓名" not in checker.requests[0]["user"]
 
 
-@pytest.mark.parametrize(("classification", "duplicate", "kind"), [
-    ("character", False, "unselected_character"),
-    ("character", True, "ambiguous_character"),
-    ("uncertain", False, "uncertain_character"),
-    ("ordinary_word", False, None),
-])
-def test_v3_identity_proof_cannot_be_overridden(client, auth_headers, classification, duplicate, kind):
-    chapter = _make_chapter(client, auth_headers, text="夏天渐渐过去。")
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_v3_unselected_and_duplicate_names_never_block_prose(client, auth_headers, reviewed, duplicate, monkeypatch):
+    chapter = _make_chapter(client, auth_headers, text="夜宵摊的老板娘给夏天添了水。", bible="夏天去吃夜宵。")
     with database.SessionLocal() as db:
         db.add(Character(book_id=chapter["book_id"], name="夏天"))
         if duplicate:
             db.add(Character(book_id=chapter["book_id"], name="夏天"))
         db.commit()
 
-    first = _accept(client, auth_headers, chapter, override_checker=True, allow_short_draft=True)
-    assert first.json()["detail"]["code"] == "checker_identity_check_required"
-    result = _review(chapter["id"], {
-        "verdict": "passed", "issues": [],
-        "name_uses": [{"group_id": "g1", "classification": classification, "reason": "根据合成上下文辨别。"}],
-    })
-    accepted = _accept(client, auth_headers, chapter, override_checker=True, allow_short_draft=True)
-    if kind is None:
-        assert result["identity_issues"] == []
-        assert accepted.raise_for_status().json()["chapter"]["status"] == "finalized"
-    else:
-        assert result["identity_issues"][0]["kind"] == kind
-        assert accepted.json()["detail"]["code"] == "accept_identity_unresolved"
+    def no_scan(*args, **kwargs):
+        pytest.fail("current drafts must not scan the book directory")
+    monkeypatch.setattr("app.services.production_context._name_hits", no_scan)
+    monkeypatch.setattr("app.services.production_context._all_characters", no_scan)
+    if reviewed:
+        _review(chapter["id"], {"verdict": "passed", "issues": []})
+    accepted = _accept(client, auth_headers, chapter, override_checker=not reviewed, allow_short_draft=True)
+    assert accepted.raise_for_status().json()["chapter"]["status"] == "finalized"
 
 
 def test_v3_acceptance_is_conditional_and_rejects_empty_and_unconfirmed_short_drafts(client, auth_headers):

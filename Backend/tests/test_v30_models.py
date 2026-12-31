@@ -174,3 +174,30 @@ def test_reader_long_request_and_count_only_cache_audit(client, monkeypatch, cap
         record_llm_call(db_module.SessionLocal, agent_role="reader", client=llm, duration_ms=1)
     assert "role=reader prompt_tokens=200 cache_read_tokens=170 cache_miss_tokens=30" in caplog.text
     assert all(value not in caplog.text for value in ("合成原文", "合成人格", "合成资料", "synthetic-token"))
+
+
+def test_checker_stock_persona_and_author_overrides(client, auth_headers):
+    from app.agents.checker import CHECKER_V3_PROTOCOL
+    from app.services.personas import DEFAULT_PERSONAS, _PREVIOUS_CHECKER_PROMPTS
+    from app.models import AgentPersona
+
+    book = client.post("/api/v1/books", headers=auth_headers, json={"title": "合成小说"}).json()
+    path = "/api/v1/agent-personas/checker"
+    override = f"/api/v1/books/{book['id']}/agent-personas/checker"
+    old = sorted(_PREVIOUS_CHECKER_PROMPTS)[0]
+    new = DEFAULT_PERSONAS["checker"]
+    with db_module.SessionLocal() as db:
+        seed_defaults(db)
+        db.get(AgentPersona, "checker").system_prompt = old
+        db.commit()
+    global_info = client.get(path, headers=auth_headers).raise_for_status().json()
+    assert global_info["editable_persona"] == new
+    assert global_info["program_protocol"] == CHECKER_V3_PROTOCOL
+    custom = old + "请保留作者备注。"
+    info = client.put(override, headers=auth_headers, json={"editable_persona": custom}).raise_for_status().json()
+    assert info["global_persona"] == new
+    assert info["effective_persona"] == info["book_persona"] == custom
+    with db_module.SessionLocal() as db:
+        assert db.get(AgentPersona, "checker").system_prompt == old
+        assert get_persona(db, "checker") == new
+        assert get_persona(db, "checker", book_id=book["id"]) == custom
