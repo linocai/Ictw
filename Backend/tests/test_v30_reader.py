@@ -223,6 +223,11 @@ def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeyp
     assert all(value not in message for value in (source.draft_text, target.draft_text, selected.id, unselected.fixed_profile))
     assert not {"known_characters", "name_hits", "name_groups", "name_candidate_groups", "normalized_exemptions"} & snapshot.keys()
     assert message.endswith(target.user_prompt)
+    from app.agents.writer import WriterAgent
+
+    system = WriterAgent(None, "合成人格").system_prompt
+    assert "出场安排以 Bible 为准" in system
+    assert "姓名豁免" not in system
     assert "人物授权" not in message and "豁免" not in message
     assert message.index("不少于4000字") < message.index(target.user_prompt)
     assert "去空白字符" not in message

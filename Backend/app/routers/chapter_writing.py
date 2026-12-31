@@ -146,7 +146,7 @@ def write_chapter(
             MemorySelectorAgent(memory_selector_client, get_persona(db, "memory_selector", book_id=chapter.book_id))
             if memory_selector_client is not None else None
         ),
-        writer=WriterAgent(writer_client, get_persona(db, "writer", book_id=chapter.book_id)),
+        writer=WriterAgent(writer_client, get_persona(db, "writer", book_id=chapter.book_id), legacy=True),
         checker=CheckerAgent(checker_client, get_persona(db, "checker", book_id=chapter.book_id)),
         selector_user_message=selector_message,
         memory_candidates=candidates,
