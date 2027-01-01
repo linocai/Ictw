@@ -12,7 +12,7 @@ from app.models import Chapter, JobRun
 from app.models.entities import uuid_str
 from app.routers.chapter_operations import _claim_chapter_operation, _model_snapshot
 from app.routers.chapter_responses import _chapter_read
-from app.schemas.chapter import CheckerRunRequest, ReaderBackgroundRead, ReaderRefreshRequest, WriteJobStatus, WriteRequest
+from app.schemas.chapter import ChapterTaskRequest, ReaderBackgroundRead, WriteJobStatus, WriteRequest
 from app.services.content_revisions import begin_sqlite_write_cas, bump_content_revision, require_matching_revision
 from app.services.personas import get_persona
 from app.services.reader_context import has_reader_history, reader_background, reader_input_key
@@ -120,7 +120,7 @@ def _start(
         db.rollback()
         try:
             for target in (live, job):
-                if target is not None:
+                if target is job or (target is not None and target.cancel_event.is_set()):
                     fail_unlaunched_job(
                         database.SessionLocal, target, error_code="writing_start_failed", error_message="任务未能启动，请重试",
                     )
@@ -144,7 +144,7 @@ def start_write(
 
 @router.post("/chapters/{chapter_id}/v3/check/start", response_model=WriteJobStatus)
 def start_check(
-    chapter_id: str, request: Request, _payload: CheckerRunRequest = CheckerRunRequest(), db: Session = Depends(get_db),
+    chapter_id: str, request: Request, _payload: ChapterTaskRequest = ChapterTaskRequest(), db: Session = Depends(get_db),
     if_match: str | None = Header(default=None, alias="If-Match"),
 ) -> WriteJobStatus:
     return _start(chapter_id, request, db, if_match, kind="check")
@@ -152,7 +152,7 @@ def start_check(
 
 @router.post("/chapters/{chapter_id}/v3/background/refresh", response_model=WriteJobStatus)
 def refresh_background(
-    chapter_id: str, request: Request, _payload: ReaderRefreshRequest = ReaderRefreshRequest(), db: Session = Depends(get_db),
+    chapter_id: str, request: Request, _payload: ChapterTaskRequest = ChapterTaskRequest(), db: Session = Depends(get_db),
     if_match: str | None = Header(default=None, alias="If-Match"),
 ) -> WriteJobStatus:
     return _start(chapter_id, request, db, if_match, kind="reader")

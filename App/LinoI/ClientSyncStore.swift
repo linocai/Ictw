@@ -154,6 +154,7 @@ struct PendingMutation: Codable, Identifiable, Hashable, Sendable {
 
     var identity: SyncResourceIdentity { SyncResourceIdentity(kind: resourceKind, id: resourceID, path: path) }
 
+
     var resourceLabel: String { resourceLabel(bookTitle: nil) }
 
     /// Derive a compact author-facing location from the already persisted
@@ -290,6 +291,18 @@ struct ContentConflict: Codable, Identifiable, Hashable, Sendable {
 
     var identity: SyncResourceIdentity { SyncResourceIdentity(kind: resourceKind, id: resourceID, path: path) }
 
+    var serverChapter: Chapter? {
+        guard resourceKind == .chapter else { return nil }
+        return try? JSONDecoder.lino.decode(Chapter.self, from: serverSnapshot)
+    }
+
+    var serverChapterIsFinalized: Bool { serverChapter?.status == "finalized" }
+
+    var chapterLocalDraftText: String? {
+        guard resourceKind == .chapter else { return nil }
+        return (try? JSONSerialization.jsonObject(with: localPayload) as? [String: Any])?["draft_text"] as? String
+    }
+
     var resourceLabel: String {
         if !identity.isResolved { return "旧设置作用域无法确认（本机内容已保留，请回设置页重新保存）" }
         return switch resourceKind {
@@ -350,6 +363,35 @@ final class ClientSnapshotCache {
             self.root = base.appendingPathComponent("LinoI/SyncCache/v1", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
+        migrateLegacyProjections()
+    }
+
+    private func migrateLegacyProjections() {
+        RetiredCacheProjectionMigration.runOnce(in: root, marker: ".v31-snapshot-projections-cleaned") {
+            try RetiredCacheProjectionMigration.rewriteJSON(in: file("chapters")) { file, data in
+                guard let chapter = try? decoder.decode(Chapter.self, from: data), !chapter.id.isEmpty,
+                      file.lastPathComponent == "\(safe(chapter.id)).json",
+                      var record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+                let retired = ["summary", "headline", "long_summary", "state_changes", "unresolved_items",
+                               "atomic_memories", "archive", "exempted_character_names"]
+                guard retired.contains(where: { record[$0] != nil }) else { return nil }
+                for key in retired { record.removeValue(forKey: key) }
+                return record
+            }
+            try RetiredCacheProjectionMigration.rewriteJSON(in: file("characters")) { file, data in
+                guard let characters = try? decoder.decode([Character].self, from: data),
+                      let bookID = characters.first?.bookId, !bookID.isEmpty,
+                      file.lastPathComponent == "\(safe(bookID)).json",
+                      characters.allSatisfy({ !$0.id.isEmpty && $0.bookId == bookID }),
+                      var records = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+                let retired = ["dynamic_fields", "dynamic_fields_updated_chapter_index", "events"]
+                guard records.contains(where: { record in retired.contains(where: { record[$0] != nil }) }) else { return nil }
+                for index in records.indices {
+                    for key in retired { records[index].removeValue(forKey: key) }
+                }
+                return records
+            }
+        }
     }
 
     /// A newer read or any write to this exact list supersedes an in-flight
@@ -393,7 +435,7 @@ final class ClientSnapshotCache {
     }
 
     func characters(bookID: String) -> [Character] {
-        load([Character].self, at: "characters/\(safe(bookID)).json") ?? []
+        load([Character].self, at: "characters/\(safe(bookID)).json", preserveUnreadable: true) ?? []
     }
     @discardableResult
     func saveCharacters(_ value: [Character], bookID: String, ifCurrent readID: UUID? = nil) -> Bool {
@@ -408,7 +450,7 @@ final class ClientSnapshotCache {
 
     func chapter(id: String) -> Chapter? {
         guard !isDeleted(kind: .chapter, id: id) else { return nil }
-        return load(Chapter.self, at: "chapters/\(safe(id)).json")
+        return load(Chapter.self, at: "chapters/\(safe(id)).json", preserveUnreadable: true)
     }
     func saveChapter(_ value: Chapter) {
         guard !isDeleted(kind: .chapter, id: value.id), !isDeleted(kind: .book, id: value.bookId) else { return }
@@ -443,14 +485,14 @@ final class ClientSnapshotCache {
     @discardableResult
     func saveConflicts(_ value: [ContentConflict]) -> Bool { save(value, at: "conflicts.json") }
 
-    private func load<T: Decodable>(_ type: T.Type, at relative: String) -> T? {
+    private func load<T: Decodable>(_ type: T.Type, at relative: String, preserveUnreadable: Bool = false) -> T? {
         let url = file(relative)
         guard let data = try? Data(contentsOf: url) else { return nil }
         guard let decoded = try? decoder.decode(T.self, from: data) else {
             // Corruption is isolated to this single entry. A later online
             // refresh reconstructs it; no other book, draft or pending write
             // is sacrificed.
-            try? FileManager.default.removeItem(at: url)
+            if !preserveUnreadable { try? FileManager.default.removeItem(at: url) }
             return nil
         }
         return decoded
@@ -500,7 +542,6 @@ struct RetainedChapterDraft: Identifiable, Sendable {
             && source.authorNote == chapter.authorNote && source.draftText == chapter.draftText
             && source.targetWordCount == chapter.targetWordCount
             && source.characterLinks == chapter.characterLinks
-            && source.exemptedCharacterNames == chapter.exemptedCharacterNames
     }
 }
 
@@ -530,14 +571,46 @@ final class ClientSyncStore: ObservableObject {
     private let retainedDraftCache = ChapterDraftCache()
     private weak var notices: NoticeBus?
 
+    // Only remove fields owned by the retired projection. Preserve the
+    // author's text, revision, conflict lineage and any unknown future fields.
+    private static func currentChapterData(_ data: Data) -> Data {
+        guard var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return data }
+        let keys = ["headline", "summary", "long_summary", "state_changes", "unresolved_items",
+                    "atomic_memories", "exempted_character_names", "archive"]
+        guard keys.contains(where: { object[$0] != nil }) else { return data }
+        for key in keys { object.removeValue(forKey: key) }
+        return (try? JSONSerialization.data(withJSONObject: object, options: .sortedKeys)) ?? data
+    }
+
+    private static func isRetired(_ identity: SyncResourceIdentity) -> Bool {
+        switch identity.kind {
+        case .characterEvent: true
+        case .agentPersona, .modelBinding: ["memory_selector", "extractor", "reviser"].contains(identity.id)
+        default: false
+        }
+    }
+
     init(cache: ClientSnapshotCache = ClientSnapshotCache(), notices: NoticeBus? = nil) {
         self.cache = cache
         self.notices = notices
         pendingMutations = cache.mutations()
         conflicts = cache.conflicts()
         persistenceFailure = nil
-        pendingMutations.removeAll { isDeleted($0.identity) }
-        conflicts.removeAll { isDeleted($0.identity) }
+        pendingMutations.removeAll { isDeleted($0.identity) || Self.isRetired($0.identity) }
+        conflicts.removeAll { isDeleted($0.identity) || Self.isRetired($0.identity) }
+        for index in pendingMutations.indices where pendingMutations[index].resourceKind == .chapter {
+            var item = pendingMutations[index]
+            item.baseSnapshot = Self.currentChapterData(item.baseSnapshot)
+            item.payload = Self.currentChapterData(item.payload)
+            pendingMutations[index] = item
+        }
+        for index in conflicts.indices where conflicts[index].resourceKind == .chapter {
+            var item = conflicts[index]
+            item.baseSnapshot = Self.currentChapterData(item.baseSnapshot)
+            item.localPayload = Self.currentChapterData(item.localPayload)
+            item.serverSnapshot = Self.currentChapterData(item.serverSnapshot)
+            conflicts[index] = item
+        }
         for index in pendingMutations.indices where !pendingMutations[index].identity.isResolved {
             pendingMutations[index].failure = PendingMutationFailure(kind: .permanent, statusCode: nil,
                 code: "sync_scope_unresolved", message: "旧设置记录的作用域无法确认，请回到对应设置页重新保存；本机内容仍保留。", recordedAt: Date())
@@ -571,6 +644,43 @@ final class ClientSyncStore: ObservableObject {
         } catch {
             hasRetainedChapterDrafts = true
             throw error
+        }
+    }
+
+    func unlistedChapterDrafts(excluding chapterIDs: Set<String>) -> [LocalDraftLocation] {
+        retainedDraftCache.unlistedDirtyDrafts(excluding: chapterIDs.union(cache.deletedChapterIDs))
+    }
+
+    /// The caller has confirmed the chapter's absence from the complete list
+    /// and the chapter endpoint. Keep the editable fields on disk before
+    /// revoking any older callbacks or journal copies.
+    func retainMissingChapterDraft(chapterID: String, bookID: String, bookTitle: String?, index: Int?) {
+        guard !cache.isDeleted(kind: .chapter, id: chapterID),
+              let draft = retainedDraftCache.load(chapterId: chapterID), draft.dirty,
+              draft.bookID == nil || draft.bookID == bookID,
+              let draftPayload = try? JSONEncoder.lino.encode(ChapterPatchPayload(draft)),
+              let draftFields = Self.jsonObject(from: draftPayload) else { return }
+        let identity = SyncResourceIdentity(kind: .chapter, id: chapterID)
+        let queued = pendingMutations.filter { $0.identity == identity && $0.method.uppercased() != "DELETE" }.map(\.payload)
+        let comparisons = conflicts.filter { $0.identity == identity && $0.method.uppercased() != "DELETE" }.map(\.localPayload)
+        guard (queued + comparisons).allSatisfy({ payload in
+            guard let fields = Self.jsonObject(from: payload) else { return false }
+            return Self.sameChapterFields(fields, draftFields)
+        }) else { return }
+        if draft.bookID == nil || draft.bookTitle == nil || draft.chapterIndex == nil {
+            guard retainedDraftCache.retainSource(chapterID: chapterID, bookID: bookID,
+                                                   bookTitle: bookTitle, chapterIndex: index) else { return }
+        }
+        confirmResourceDeletion(kind: .chapter, id: chapterID)
+    }
+
+    private static func sameChapterFields(_ payload: [String: Any], _ draft: [String: Any]) -> Bool {
+        var fields = payload
+        if fields["author_note"] == nil { fields["author_note"] = fields["chapter_style"] }
+        fields.removeValue(forKey: "chapter_style")
+        return fields.allSatisfy { key, value in
+            guard let local = draft[key] else { return false }
+            return NSDictionary(dictionary: [key: value]).isEqual(to: [key: local])
         }
     }
 
@@ -922,7 +1032,51 @@ final class ClientSyncStore: ObservableObject {
         }
     }
 
-    func overlayChapter(_ value: Chapter) -> Chapter { overlay(value, kind: .chapter, id: value.id) }
+    func overlayChapter(_ value: Chapter) -> Chapter {
+        value.status == "finalized" ? value : overlay(value, kind: .chapter, id: value.id)
+    }
+
+    /// A cold draft can conflict even though the author has never attempted
+    /// a network save. Store the observed server version with the local draft
+    /// so resolving the conflict is always explicit.
+    func recordColdChapterConflict(_ draft: LocalChapterDraft, server: Chapter, baseline: Chapter?) {
+        let identity = SyncResourceIdentity(kind: .chapter, id: server.id)
+        guard !isDeleted(identity), draft.chapterId == server.id,
+              let localPayload = try? JSONEncoder.lino.encode(ChapterPatchPayload(draft)),
+              let serverSnapshot = try? JSONEncoder.lino.encode(server) else { return }
+        if let index = conflicts.firstIndex(where: { $0.identity == identity }) {
+            if conflicts[index].currentRevision < server.contentRevision {
+                conflicts[index].currentRevision = server.contentRevision
+                conflicts[index].serverSnapshot = serverSnapshot
+                _ = persistConflicts()
+            } else if conflictPersistenceFailed {
+                _ = persistConflicts()
+            }
+            return
+        }
+        guard !pendingMutations.contains(where: { $0.identity == identity }) else { return }
+
+        let baseSnapshot: Data
+        if let captured = draft.baseSnapshot {
+            baseSnapshot = captured
+        } else if let baseline, baseline.id == server.id, baseline.bookId == server.bookId,
+                  baseline.contentRevision == draft.baseRevision,
+                  let captured = try? JSONEncoder.lino.encode(ChapterPatchPayload(baseline)) {
+            baseSnapshot = captured
+        } else {
+            baseSnapshot = Data()
+        }
+        let path = "/chapters/\(server.id)"
+        conflicts.append(ContentConflict(
+            id: UUID(), resourceKind: .chapter, resourceID: server.id,
+            submittedRevision: draft.baseRevision ?? 0, currentRevision: server.contentRevision,
+            path: path, method: "PATCH", readPath: path, readStrategy: .direct,
+            baseSnapshot: baseSnapshot, localPayload: localPayload, serverSnapshot: serverSnapshot,
+            requiresSecretReentry: false, createdAt: .now
+        ))
+        // The original local file remains available if writing this comparison fails.
+        _ = persistConflicts()
+    }
 
     private func overlay<T: Codable>(_ value: T, kind: SyncResourceKind, id: String) -> T {
         let identity = SyncResourceIdentity(kind: kind, id: id)
@@ -1003,12 +1157,23 @@ final class ClientSyncStore: ObservableObject {
     /// Choosing the server is the only destructive conflict choice. The
     /// platform UI must confirm before calling it; this method only clears the
     /// local queued copy after that explicit decision.
-    func keepServer(_ conflict: ContentConflict) {
+    @discardableResult
+    func keepServer(_ conflict: ContentConflict) -> Bool {
+        guard conflicts.contains(conflict) else { return false }
         latestIntentIDs[conflict.identity.key] = UUID()
+        let previousPending = pendingMutations
+        let previousConflicts = conflicts
         pendingMutations.removeAll { $0.identity == conflict.identity }
+        guard persistPending() else {
+            pendingMutations = previousPending
+            return false
+        }
         conflicts.removeAll { $0.id == conflict.id }
-        persistPending()
-        persistConflicts()
+        guard persistConflicts() else {
+            conflicts = previousConflicts
+            return false
+        }
+        return true
     }
 
     /// Makes one author-selected pending resource eligible for another flush.
@@ -1026,7 +1191,8 @@ final class ClientSyncStore: ObservableObject {
     /// disjoint JSON fields.
     @discardableResult
     func keepLocal(_ conflict: ContentConflict) -> Bool {
-        guard conflict.identity.isResolved, !isDeleted(conflict.identity), !conflict.requiresSecretReentry else { return false }
+        guard conflict.identity.isResolved, !isDeleted(conflict.identity), !conflict.requiresSecretReentry,
+              conflicts.contains(conflict) else { return false }
         let mutation = PendingMutation(
             id: UUID(), resourceKind: conflict.resourceKind, resourceID: conflict.resourceID,
             path: conflict.path, method: conflict.method,
@@ -1125,7 +1291,7 @@ final class ClientSyncStore: ObservableObject {
     /// side changed distinct top-level fields. Draft text remains a normal
     /// field, so concurrent prose edits always intersect and require choice.
     func automaticMergeCandidate(for conflict: ContentConflict) -> PendingMutation? {
-        guard conflict.method.uppercased() == "PATCH",
+        guard conflict.method.uppercased() == "PATCH", !conflict.serverChapterIsFinalized,
               let base = try? JSONDecoder.lino.decode([String: JSONValue].self, from: conflict.baseSnapshot),
               let local = try? JSONDecoder.lino.decode([String: JSONValue].self, from: conflict.localPayload),
               let server = try? JSONDecoder.lino.decode([String: JSONValue].self, from: conflict.serverSnapshot) else { return nil }
@@ -1150,7 +1316,7 @@ final class ClientSyncStore: ObservableObject {
 
     @discardableResult
     func acceptAutomaticMerge(_ mutation: PendingMutation, replacing conflict: ContentConflict) -> Bool {
-        guard !isDeleted(mutation.identity) else { return false }
+        guard !isDeleted(mutation.identity), conflicts.contains(conflict), !conflict.serverChapterIsFinalized else { return false }
         if let index = pendingMutations.lastIndex(where: {
             $0.identity == mutation.identity
         }) {
@@ -1277,16 +1443,10 @@ final class ClientSyncStore: ObservableObject {
             cache.saveChapter(chapter)
             var summaries = cache.chapters(bookID: chapter.bookId)
             if let index = summaries.firstIndex(where: { $0.id == chapter.id }) {
-                let previous = summaries[index]
                 summaries[index] = ChapterSummary(
                     id: chapter.id, bookId: chapter.bookId, index: chapter.index,
                     title: chapter.title, status: chapter.status, source: chapter.source,
-                    updatedAt: chapter.updatedAt, archiveStatus: previous.archiveStatus,
-                    archiveSchema: previous.archiveSchema, archiveCanRetry: previous.archiveCanRetry,
-                    archiveLatestAttemptStatus: previous.archiveLatestAttemptStatus,
-                    archiveEffectiveStatus: previous.archiveEffectiveStatus,
-                    archiveStateStatus: previous.archiveStateStatus,
-                    archiveStateUncertaintyCount: previous.archiveStateUncertaintyCount,
+                    updatedAt: chapter.updatedAt,
                     contentRevision: chapter.contentRevision
                 )
                 cache.saveChapters(summaries, bookID: chapter.bookId)

@@ -204,7 +204,7 @@ struct BookAgentModelBinding: Codable, Identifiable, Hashable, Sendable {
 
 /// Shared by both book settings screens. Capability rules come from the
 /// selected profile, never from the previously saved model after a switch.
-struct BookModelSettingsDraft {
+struct BookModelSettingsDraft: Equatable {
     var profileID = ""
     var thinking: Bool?
     var effort = ""
@@ -404,5 +404,43 @@ struct ModelCapabilities: Codable, Hashable, Sendable {
 enum BookPersonaResponsePolicy {
     static func accepts(responseBookID: String, activeBookID: String?, targetBookID: String?) -> Bool {
         responseBookID == activeBookID && responseBookID == targetBookID
+    }
+}
+
+/// The two revisions belong to the snapshot opened by the author. A reload
+/// elsewhere must never substitute a newer revision under their pending edits.
+struct RoleSettingsUpdate: Encodable, Equatable, Sendable {
+    let personaRevision: Int
+    let bindingRevision: Int
+    var editablePersona: String?
+    var binding: AgentModelBindingValues?
+
+    enum CodingKeys: String, CodingKey {
+        case personaRevision = "persona_revision", bindingRevision = "binding_revision"
+        case editablePersona = "editable_persona", binding
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(personaRevision, forKey: .personaRevision)
+        try c.encode(bindingRevision, forKey: .bindingRevision)
+        // Explicit null means inherit, omission is a malformed partial save.
+        try c.encode(editablePersona, forKey: .editablePersona)
+        try c.encode(binding, forKey: .binding)
+    }
+}
+
+struct RoleSettingsResult<P: Decodable & Sendable, B: Decodable & Sendable>: Decodable, Sendable {
+    let persona: P
+    let binding: B
+}
+
+extension AgentBinding {
+    var values: AgentModelBindingValues {
+        .init(llmProfileId: llmProfileId, thinkingEnabled: thinkingEnabled,
+              reasoningEffort: reasoningEffort, temperature: temperature,
+              effectiveThinkingEnabled: effectiveThinkingEnabled,
+              effectiveReasoningEffort: effectiveReasoningEffort,
+              effectiveTemperature: effectiveTemperature, contentRevision: contentRevision)
     }
 }

@@ -3,166 +3,524 @@ import SwiftUI
 enum V2IOSChapterField: Hashable { case title, intent, manuscript }
 
 struct V2IOSIntentFace: View {
+    let chapter: Chapter
     var focusedField: FocusState<V2IOSChapterField?>.Binding
-    @Environment(\.colorScheme) private var colorScheme
+    let canEdit: Bool
+    let searchQuery: String
+    let openPeople: () -> Void
+    let openBackground: () -> Void
+    let openInspiration: () -> Void
+
     @EnvironmentObject private var editor: ChapterEditorStore
     @EnvironmentObject private var characters: CharactersStore
-    @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var workspace: WorkspaceStore
-    @State private var creationContext: ChapterInteractionContext?
+    @State private var viewingSearchHit = true
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 8) {
-                    V2IOSSectionLabel(title: "章节标题")
-                    TextField("第 \(editor.currentChapter?.index ?? 0) 章", text: title)
-                        .font(V2DeskType.prose(23, weight: .semibold))
-                        .textFieldStyle(.plain)
-                        .padding(13).v2IOSPaper()
-                        .focused(focusedField, equals: .title)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField.wrappedValue = .intent }
-                        .disabled(!canEditChapter)
-                        .accessibilityLabel("章节标题")
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    V2IOSSectionLabel(title: "本章意图")
-                    TextEditor(text: intent)
-                        .font(V2DeskType.prose(15))
-                        .frame(minHeight: 300)
-                        .padding(9)
-                        .scrollContentBackground(.hidden)
-                        .v2IOSPaper()
-                        .overlay(alignment: .topLeading) {
-                            if intent.wrappedValue.isEmpty {
-                                Text(V2BibleWritingHint.text)
-                                    .font(V2DeskType.prose(15))
-                                    .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 17)
-                                    .allowsHitTesting(false)
-                                    .accessibilityHidden(true)
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("第 \(chapter.index) 章  ·  \(status)")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.bottom, 6)
+                        TextField("章节标题", text: binding(\.title))
+                            .font(.title2.weight(.bold))
+                            .textFieldStyle(.plain)
+                            .focused(focusedField, equals: .title)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField.wrappedValue = .intent }
+                            .disabled(!canEdit)
+                            .accessibilityLabel("章节标题")
+                        HStack {
+                            Label {
+                                Text("本章剧情 Bible")
+                            } icon: {
+                                Image(systemName: "square.and.pencil").foregroundStyle(V2IOSColors.blue)
                             }
-                        }
-                        .focused(focusedField, equals: .intent)
-                        .disabled(!canEditChapter)
-                        .accessibilityLabel("本章意图")
-                        .accessibilityHint(V2BibleWritingHint.text)
-                }
-                VStack(alignment: .leading, spacing: 9) {
-                    V2IOSSectionLabel(title: "本章参考人物卡")
-                    V2IOSFlowLayout(spacing: 7) {
-                        ForEach(characters.characters) { character in
-                            Button { toggle(character) } label: {
-                                HStack(spacing: 5) {
-                                    if isLinked(character) { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)) }
-                                    Text(character.name)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: 4)
+                            if chapter.status == "finalized" {
+                                Text("定稿 · 只读").font(.caption).foregroundStyle(.secondary)
+                            } else if displaysSearchHit {
+                                Button("编辑 Bible") { viewingSearchHit = false }
+                                    .foregroundStyle(V2IOSColors.blue)
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(minHeight: 44)
+                            } else {
+                                Button(action: openInspiration) {
+                                    Label("找灵感", systemImage: "lightbulb")
+                                        .foregroundStyle(V2IOSColors.blue)
+                                        .font(.subheadline.weight(.medium))
+                                        .frame(minHeight: 44)
                                 }
-                                .font(V2DeskType.control(13))
-                                .padding(.horizontal, 15).frame(minHeight: 44)
-                                .foregroundStyle(V2DeskPalette.color(isLinked(character) ? .card : .ink, scheme: colorScheme))
-                                .background(isLinked(character) ? V2DeskPalette.color(.ink, scheme: colorScheme) : Color.clear, in: Capsule())
-                                .overlay(Capsule().stroke(V2DeskPalette.color(.strongLine, scheme: colorScheme), lineWidth: 1))
+                                .disabled(!canEdit)
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!canEditChapter)
-                            .accessibilityAddTraits(isLinked(character) ? [.isSelected] : [])
                         }
-                        Button(action: createCharacter) {
-                            Text("＋ 新增人物")
-                                .font(V2DeskType.control(13))
-                                .foregroundStyle(Color.secondary)
-                                .padding(.horizontal, 15)
-                                .frame(minHeight: 44)
-                                .overlay(Capsule().stroke(Color.secondary.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canEditChapter)
+                        .padding(.top, 8)
+
+                        bibleEditor
+
+                        Spacer(minLength: 19)
+                        if focusedField.wrappedValue == nil { materials }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 19)
+                    .padding(.bottom, 6)
+                    .frame(minHeight: geometry.size.height, alignment: .topLeading)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .task(id: searchQuery) {
+                    guard !searchQuery.isEmpty else { return }
+                    viewingSearchHit = true
+                    if let index = bibleLines.firstIndex(where: { containsSearchHit(String($0)) }) {
+                        proxy.scrollTo("bible-hit-\(index)", anchor: .center)
                     }
                 }
             }
-            .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 16)
-        }
-        .sheet(item: $creationContext) { context in
-            V2IOSNewChapterCharacterSheet(context: context)
         }
     }
 
-    private var title: Binding<String> {
-        Binding(get: { editor.currentChapter?.title ?? "" }, set: { editor.editString(\.title, value: $0) })
+    private var bibleLines: [Substring] {
+        chapter.userPrompt.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
     }
-    private var intent: Binding<String> {
-        Binding(get: { editor.currentChapter?.userPrompt ?? "" }, set: { editor.editString(\.userPrompt, value: $0) })
+
+    private var displaysSearchHit: Bool {
+        viewingSearchHit && !searchQuery.isEmpty && containsSearchHit(chapter.userPrompt)
     }
-    private var canEditChapter: Bool { ChapterEditingPolicy.canEdit(editor.currentChapter) }
-    private func createCharacter() {
-        guard canEditChapter, let chapter = editor.currentChapter,
-              session.currentBook?.id == chapter.bookId, workspace.chapterPath.last?.id == chapter.id else { return }
-        focusedField.wrappedValue = nil
-        creationContext = ChapterInteractionContext(bookID: chapter.bookId, bookContextID: session.bookContextID,
-            chapterID: chapter.id, navigationID: workspace.chapterNavigationID, editorContextID: editor.editingSessionID)
+
+    private func containsSearchHit(_ text: String) -> Bool {
+        !searchQuery.isEmpty && text.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }
-    private func isLinked(_ character: Character) -> Bool { editor.currentChapter?.characterLinks.contains(ChapterLink(characterId: character.id)) == true }
-    private func toggle(_ character: Character) {
-        guard let chapter = editor.currentChapter else { return }
-        guard ChapterEditingPolicy.canEdit(chapter) else { return }
-        var links = chapter.characterLinks
-        if let index = links.firstIndex(of: ChapterLink(characterId: character.id)) { links.remove(at: index) } else { links.append(ChapterLink(characterId: character.id)) }
-        editor.setCharacterLinks(links)
+
+    @ViewBuilder private var bibleEditor: some View {
+        if displaysSearchHit {
+            let lines = bibleLines
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(lines.indices, id: \.self) { index in
+                    Text(highlighted(lines[index].isEmpty ? " " : String(lines[index]), query: searchQuery))
+                        .id("bible-hit-\(index)")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .lineSpacing(7)
+            .textSelection(.enabled)
+        } else if !canEdit {
+            Text(highlighted(chapter.userPrompt.isEmpty ? V2BibleWritingHint.text : chapter.userPrompt,
+                             query: searchQuery))
+                .foregroundStyle(chapter.userPrompt.isEmpty ? .secondary : .primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, minHeight: 185, alignment: .topLeading)
+                .lineSpacing(7)
+        } else {
+            // The hidden measurement lets the page scroll as one surface.
+            // The editor still gets the native input, selection, and undo behavior.
+            Text((chapter.userPrompt.isEmpty ? V2BibleWritingHint.text : chapter.userPrompt) + "\n ")
+                .font(.body).lineSpacing(7)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 185, alignment: .topLeading)
+                .hidden()
+                .accessibilityHidden(true)
+                .overlay(alignment: .topLeading) {
+                    TextEditor(text: binding(\.userPrompt))
+                        .font(.body).lineSpacing(7)
+                        .scrollContentBackground(.hidden)
+                        .scrollDisabled(true)
+                        .padding(.horizontal, -5)
+                        .padding(.vertical, -8)
+                        .focused(focusedField, equals: .intent)
+                        .accessibilityLabel("本章剧情 Bible")
+                        .accessibilityHint(V2BibleWritingHint.text)
+                    if chapter.userPrompt.isEmpty {
+                        Text(V2BibleWritingHint.text)
+                            .font(.body)
+                            .lineSpacing(7)
+                            .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+        }
+    }
+
+    private var materials: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Label("参考人物", systemImage: "person.2")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                Button(action: openPeople) {
+                    HStack(spacing: 4) {
+                        if selectedPeople.isEmpty {
+                            Text(chapter.characterLinks.isEmpty ? "未选择" : "\(chapter.characterLinks.count) 位")
+                                .foregroundStyle(.secondary).font(.caption)
+                        }
+                        ForEach(selectedPeople.prefix(2)) { character in
+                            HStack(spacing: 4) {
+                                V2IOSCharacterAvatar(character: character, diameter: 22)
+                                if selectedPeople.count < 3 { Text(character.name).lineLimit(1) }
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .padding(4).background(V2IOSColors.fill, in: Capsule())
+                        }
+                        if selectedPeople.count > 2 {
+                            Text("+\(selectedPeople.count - 2)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Image(systemName: canEdit ? "plus.circle" : "chevron.right")
+                            .font(.system(size: canEdit ? 25 : 12, weight: .light))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("本章参考人物，已选择 \(chapter.characterLinks.count) 位")
+            }
+            HStack(spacing: 9) {
+                Label("本章背景", systemImage: "square.stack")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(backgroundSubtitle).font(.caption).foregroundStyle(.secondary)
+                Button(action: openBackground) {
+                    Label("查看", systemImage: "chevron.right")
+                        .foregroundStyle(V2IOSColors.blue)
+                        .font(.caption.weight(.medium))
+                        .labelStyle(V2IOSTrailingIconLabel())
+                        .frame(minWidth: 54, minHeight: 44)
+                }
+            }
+        }
+    }
+
+    private var selectedPeople: [Character] {
+        chapter.characterLinks.compactMap { link in characters.characters.first(where: { $0.id == link.characterId }) }
+    }
+
+    private var status: String {
+        if chapter.status == "finalized" { return "已定稿" }
+        return chapter.draftText.v2IOSTrimmed.isEmpty ? "草稿" : "待定稿"
+    }
+
+    private var backgroundSubtitle: String {
+        if let background = editor.readerBackground, !background.stale,
+           let text = background.text, !text.v2IOSTrimmed.isEmpty { return "已整理" }
+        let earlier = workspace.chapters.count(where: { $0.index < chapter.index && $0.status == "finalized" })
+        return earlier == 0 ? "暂无前文" : "前 \(earlier) 章定稿"
+    }
+
+    private func binding(_ path: WritableKeyPath<Chapter, String>) -> Binding<String> {
+        Binding(get: { chapter[keyPath: path] }, set: { value in
+            guard editor.currentChapter?.id == chapter.id else { return }
+            editor.editString(path, value: value)
+        })
+    }
+}
+
+private struct V2IOSTrailingIconLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) { configuration.title; configuration.icon }
     }
 }
 
 struct V2IOSManuscriptFace: View {
-    let snapshot: V2DeskSnapshot
-    var focusedField: FocusState<V2IOSChapterField?>.Binding
-    @EnvironmentObject private var editor: ChapterEditorStore
-    @Environment(\.colorScheme) private var colorScheme
+    let chapter: Chapter
+    @ObservedObject var reading: V31ReadingStore
+    let immersive: Bool
+    let searchQuery: String
+    let toggleImmersive: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var fontScale = 1.0
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var readingGeometry = ReadingGeometry(offset: 0, extent: 0, height: 1)
+    @State private var offsetToRestore: Double?
+
+    private struct ReadingGeometry: Equatable {
+        let offset: CGFloat
+        let extent: CGFloat
+        let height: CGFloat
+
+        var fraction: Double { extent > 0 ? Double(min(max(offset / extent, 0), 1)) : 0 }
+        var progress: CGFloat { min(max((offset + height) / (extent + height), 0), 1) }
+    }
 
     var body: some View {
-        Group {
-            if snapshot.isBodyReadOnly {
+        let paragraphs = chapter.draftText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 17) {
-                        chapterTitle
-                        Text(editor.currentChapter?.draftText ?? "")
-                            .font(V2DeskType.prose())
-                            .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                            .lineSpacing(V2DeskType.proseLineSpacing)
-                            .textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 0) {
+                        heading.padding(.bottom, 22)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(paragraphs.indices, id: \.self) { index in
+                                let paragraph = String(paragraphs[index])
+                                if !paragraph.isEmpty {
+                                    Text(highlighted("　　" + paragraph, query: searchQuery))
+                                        .font(V2DeskType.prose(pointSize))
+                                        .textSelection(.enabled)
+                                        .lineSpacing(pointSize * (reading.lineSpacing.multiplier - 1.27))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.bottom, pointSize * 0.73)
+                                        .id(index)
+                                }
+                            }
+                        }
+                        footer
                     }
-                    .padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 20)
+                    .frame(maxWidth: 640)
+                    .padding(.horizontal, 23)
+                    .padding(.top, immersive ? 62 : 32)
+                    .padding(.bottom, 42)
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggleImmersive)
+                    .accessibilityAction(named: Text(immersive ? "退出沉浸" : "沉浸阅读"), toggleImmersive)
                 }
-            } else {
-                VStack(spacing: 0) {
-                    chapterTitle.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 22).padding(.top, 18)
-                    if editor.currentChapter?.draftText.v2IOSTrimmed.isEmpty != false {
-                        HStack {
-                            Text("还没有正文").font(V2DeskType.prose(16.5)).foregroundStyle(Color.secondary)
-                            Rectangle().fill(V2DeskPalette.color(.accent, scheme: colorScheme)).frame(width: 1.5, height: 19)
-                            Spacer()
-                        }.padding(.horizontal, 22).padding(.top, 32)
+                .scrollPosition($position)
+                .onScrollGeometryChange(for: ReadingGeometry.self) { geometry in
+                    ReadingGeometry(offset: geometry.contentOffset.y + geometry.contentInsets.top,
+                        extent: max(0, geometry.contentSize.height + geometry.contentInsets.top
+                            + geometry.contentInsets.bottom - geometry.containerSize.height),
+                        height: max(1, geometry.containerSize.height))
+                } action: { _, value in
+                    readingGeometry = value
+                    restorePosition(with: value)
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .idle { recordPosition() }
+                }
+                .onAppear {
+                    reading.markOpened(bookID: chapter.bookId, chapterID: chapter.id)
+                    offsetToRestore = reading.position(bookID: chapter.bookId, chapterID: chapter.id, text: chapter.draftText)
+                    restorePosition(with: readingGeometry)
+                }
+                .onChange(of: reading.fontSize) { _, _ in rememberPositionForReflow() }
+                .onChange(of: reading.lineSpacing) { _, _ in rememberPositionForReflow() }
+                .onChange(of: chapter.draftText) { _, _ in
+                    offsetToRestore = nil
+                    position.scrollTo(edge: .top)
+                }
+                .task(id: searchQuery) {
+                    guard !searchQuery.isEmpty,
+                          let hit = paragraphs.firstIndex(where: {
+                              $0.range(of: searchQuery, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                          }) else { return }
+                    offsetToRestore = nil
+                    proxy.scrollTo(hit, anchor: .center)
+                }
+                .onDisappear(perform: recordPosition)
+            }
+            GeometryReader { geometry in
+                Rectangle().fill(reading.theme.ink.opacity(0.13))
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(reading.theme.ink.opacity(0.52))
+                            .frame(width: geometry.size.width * readingGeometry.progress)
                     }
-                    TextEditor(text: draftTextBinding)
-                        .font(V2DeskType.prose())
-                        .lineSpacing(V2DeskType.proseLineSpacing)
-                        .scrollContentBackground(.hidden)
-                        .padding(.horizontal, 16).padding(.top, 10)
-                        .focused(focusedField, equals: .manuscript)
-                        .accessibilityLabel("正文")
+            }
+            .frame(height: 3)
+            .accessibilityLabel("阅读进度")
+            .accessibilityValue("\(Int(readingGeometry.progress * 100))%")
+        }
+        .foregroundStyle(reading.theme.ink)
+        .background(reading.theme.paper)
+        .overlay(alignment: .topTrailing) {
+            if immersive {
+                Button(action: toggleImmersive) {
+                    Label("退出沉浸", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 44)
+                        .background(reading.theme.paper, in: Capsule())
                 }
-                .background(V2DeskPalette.color(.manuscriptPaper, scheme: colorScheme))
+                .buttonStyle(.plain)
+                .padding(.horizontal, 12)
             }
         }
     }
 
-    private var chapterTitle: some View {
-        Text(editor.currentChapter?.title.v2IOSTrimmed.isEmpty == false ? editor.currentChapter!.title : "第 \(editor.currentChapter?.index ?? 0) 章")
-            .font(V2DeskType.prose(23, weight: .semibold))
+    private var pointSize: CGFloat { max(15, reading.fontSize - 2) * fontScale }
+
+    private var heading: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 12) {
+                Rectangle().frame(width: 26, height: 1).opacity(0.35)
+                Text("第 \(chapter.index) 章").font(.caption.weight(.medium)).tracking(2)
+                Rectangle().frame(width: 26, height: 1).opacity(0.35)
+            }
+            .opacity(0.72)
+            Text(chapter.title.v2IOSTrimmed.isEmpty ? "未命名章节" : chapter.title)
+                .font(V2DeskType.prose(pointSize * 1.42, weight: .bold))
+                .tracking(1.2).multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 8) {
+                ForEach(0..<3) { index in
+                    Rectangle().frame(width: index == 1 ? 6 : 4, height: index == 1 ? 6 : 4)
+                        .rotationEffect(.degrees(45))
+                }
+            }
+            .opacity(0.46)
+            .padding(.top, 5)
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity)
     }
-    private var draftTextBinding: Binding<String> { Binding(get: { editor.currentChapter?.draftText ?? "" }, set: { editor.editString(\.draftText, value: $0) }) }
+
+    private var footer: some View {
+        Text(chapter.status == "finalized" ? "—  本章完  —" : "—  本章正文结束  —")
+            .font(.caption)
+            .opacity(0.68)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 22)
+    }
+
+    private func rememberPositionForReflow() {
+        guard readingGeometry.fraction > 0, searchQuery.isEmpty else { return }
+        offsetToRestore = readingGeometry.fraction
+    }
+
+    private func restorePosition(with geometry: ReadingGeometry) {
+        guard let offsetToRestore, searchQuery.isEmpty else { return }
+        if offsetToRestore == 0 {
+            self.offsetToRestore = nil
+        } else if geometry.extent > 0 {
+            self.offsetToRestore = nil
+            position.scrollTo(y: geometry.extent * offsetToRestore)
+        }
+    }
+
+    private func recordPosition() {
+        guard offsetToRestore == nil else { return }
+        reading.updatePosition(readingGeometry.fraction, bookID: chapter.bookId, chapterID: chapter.id, text: chapter.draftText)
+    }
 }
 
+struct V2IOSReadingSettings: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var reading: V31ReadingStore
+    let enterImmersive: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("纸张").font(.subheadline.weight(.semibold))
+                    HStack(spacing: 8) {
+                        ForEach(V31ReadingTheme.allCases, id: \.self) { theme in
+                            Button { reading.theme = theme } label: {
+                                Text(theme.title).font(.system(.subheadline, design: .serif).weight(.semibold))
+                                    .foregroundStyle(theme.ink)
+                                    .frame(maxWidth: .infinity, minHeight: 54)
+                                    .background(theme.paper, in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .strokeBorder(reading.theme == theme ? V2IOSColors.blue : .secondary.opacity(0.25),
+                                                          lineWidth: reading.theme == theme ? 2 : 1)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(reading.theme == theme ? .isSelected : [])
+                        }
+                    }
+                    Text("字号").font(.subheadline.weight(.semibold))
+                    HStack {
+                        V2IOSDeskButton("小", symbol: "minus",
+                            disabled: reading.fontSize <= V31ReadingStore.fontSizeRange.lowerBound) { reading.fontSize -= 1 }
+                        Spacer()
+                        Text("\(Int(reading.fontSize) - 2) 磅").monospacedDigit()
+                        Spacer()
+                        V2IOSDeskButton("大", symbol: "plus",
+                            disabled: reading.fontSize >= V31ReadingStore.fontSizeRange.upperBound) { reading.fontSize += 1 }
+                    }
+                    Text("行距").font(.subheadline.weight(.semibold))
+                    Picker("行距", selection: $reading.lineSpacing) {
+                        ForEach(V31ReadingSpacing.allCases, id: \.self) { spacing in Text(spacing.title).tag(spacing) }
+                    }
+                    .pickerStyle(.segmented)
+                    V2IOSDeskButton("沉浸阅读", symbol: "arrow.up.left.and.arrow.down.right") {
+                        dismiss()
+                        enterImmersive()
+                    }
+                }
+                .padding(20)
+            }
+            .v2IOSDeskSheetTitle("阅读设置")
+        }
+    }
+}
+
+struct V2IOSAuthorNoteSheet: View {
+    @Binding var text: String
+    let canEdit: Bool
+    let query: String
+    @State private var editing = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if canEdit && (query.isEmpty || editing) {
+                    TextEditor(text: $text)
+                        .accessibilityLabel("作者备注")
+                        .scrollContentBackground(.hidden)
+                        .padding(18)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            if text.isEmpty {
+                                Text("暂无作者备注").foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(20)
+                            } else {
+                                let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                                VStack(alignment: .leading, spacing: 7) {
+                                    ForEach(lines.indices, id: \.self) { index in
+                                        Text(highlighted(lines[index].isEmpty ? " " : String(lines[index]), query: query))
+                                            .id(index)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(20)
+                                .textSelection(.enabled)
+                                .task(id: text) {
+                                    guard !query.isEmpty,
+                                          let hit = lines.firstIndex(where: {
+                                              $0.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+                                          }) else { return }
+                                    proxy.scrollTo(hit, anchor: .center)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .v2IOSDeskSheetTitle("作者备注")
+            .toolbar {
+                if canEdit && !query.isEmpty && !editing {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("编辑") { editing = true }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func highlighted(_ text: String, query: String) -> AttributedString {
+    var result = AttributedString(text)
+    guard !query.isEmpty else { return result }
+    var start = text.startIndex
+    while start < text.endIndex,
+          let range = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                 range: start..<text.endIndex),
+          let styledRange = Range(range, in: result) {
+        result[styledRange].backgroundColor = .yellow.opacity(0.44)
+        start = range.upperBound
+    }
+    return result
+}
 struct V2IOSEvidenceFace: View {
     let snapshot: V2DeskSnapshot
     @ObservedObject var actions: V2IOSChapterActionCoordinator
@@ -173,7 +531,6 @@ struct V2IOSEvidenceFace: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
-                V2IOSSectionLabel(title: "检查结果")
                 evidence
                 if !(editor.currentChapter?.draftText.v2IOSTrimmed.isEmpty ?? true) {
                     Button(editor.checkerRefreshing ? "正在复查…" : "复查当前正文") {
@@ -190,9 +547,13 @@ struct V2IOSEvidenceFace: View {
     @ViewBuilder private var evidence: some View {
         switch snapshot.evidence {
         case .none:
-            V2IOSEmptyEvidence(text: "还没有对应当前正文的结论")
+            if snapshot.checkerStatus == .unavailable {
+                V2IOSEmptyEvidence(text: snapshot.taskBanner?.detail ?? "本次检查未完成，正文已保留。")
+            } else {
+                V2IOSEmptyEvidence(text: "还没有对应当前正文的结论")
+            }
         case .unavailable:
-            V2IOSEmptyEvidence(text: "这次没能检查")
+            V2IOSEmptyEvidence(text: snapshot.taskBanner?.detail ?? snapshot.taskBanner?.text ?? "本次检查未完成，正文已保留。")
         case .current(let verdict, let issues):
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 7) {
@@ -201,7 +562,6 @@ struct V2IOSEvidenceFace: View {
                         .font(V2DeskType.control(13, weight: .medium))
                 }
                 ForEach(issues) { V2IOSEvidenceCard(item: $0) }
-                checkerContextLimitations
             }
         case .stale(let verdict, let issues, _):
             VStack(alignment: .leading, spacing: 12) {
@@ -216,22 +576,6 @@ struct V2IOSEvidenceFace: View {
                     .font(V2DeskType.control(12)).foregroundStyle(Color.secondary)
                 ForEach(issues) { V2IOSEvidenceCard(item: $0).opacity(0.52).grayscale(1) }
             }
-        }
-    }
-
-    @ViewBuilder private var checkerContextLimitations: some View {
-        let limitations = editor.checkerResult?.contextLimitations ?? []
-        if !limitations.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("本次检查仅依据已提供的资料")
-                    .font(V2DeskType.control(11.5, weight: .medium))
-                ForEach(limitations) { item in
-                    Text("第 \(item.index) 章：\(item.reason)")
-                        .font(V2DeskType.control(11.5)).foregroundStyle(Color.secondary)
-                }
-            }
-            .padding(10)
-            .v2IOSPaper(.card)
         }
     }
 
@@ -286,42 +630,12 @@ struct V2IOSReaderBackgroundFace: View {
                             .font(V2DeskType.control(13)).foregroundStyle(.secondary)
                     }
                 }
-                if let archive = editor.currentChapter?.archive {
-                    legacyArchive(archive)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(20)
         }
     }
 
-    @ViewBuilder private func legacyArchive(_ archive: ChapterArchive) -> some View {
-        if !archive.summary.v2IOSTrimmed.isEmpty || !archive.facts.isEmpty
-            || archive.inactivePreview != nil || !archive.attentionDiagnostics.isEmpty {
-            DisclosureGroup("旧归档资料") {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !archive.summary.v2IOSTrimmed.isEmpty { Text(archive.summary) }
-                    ForEach(archive.facts) { Text($0.text) }
-                    if let preview = archive.inactivePreview, !preview.summary.v2IOSTrimmed.isEmpty {
-                        Text("旧版摘要 · 仅供查阅").foregroundStyle(.secondary)
-                        Text(preview.summary)
-                    }
-                    ForEach(archive.attentionDiagnostics) { item in
-                        DisclosureGroup(ArchiveDiagnosticPresentation.title(for: item)) {
-                            Text(item.message)
-                            ForEach(Array(item.variants.enumerated()), id: \.offset) { _, variant in
-                                Text(ArchiveDiagnosticPresentation.variantLabel(variant))
-                            }
-                        }
-                    }
-                }
-                .font(V2DeskType.prose(13))
-                .textSelection(.enabled)
-                .padding(.top, 8)
-            }
-            .font(V2DeskType.control(12, weight: .medium))
-        }
-    }
 }
 
 private struct V2IOSEmptyEvidence: View {

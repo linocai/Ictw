@@ -22,7 +22,7 @@ final class AgentSettingsStore: ObservableObject {
 
     private let session: AppSession
     let sync: ClientSyncStore
-    private static let legacyRoles: Set<String> = ["memory_selector", "extractor", "reviser"]
+    private var globalReadID = UUID()
 
     init(session: AppSession, sync: ClientSyncStore = ClientSyncStore()) {
         self.session = session
@@ -30,18 +30,23 @@ final class AgentSettingsStore: ObservableObject {
     }
 
     func load() async {
+        let requestID = UUID()
+        globalReadID = requestID
         isLoading = true
-        defer { isLoading = false }
+        defer { if globalReadID == requestID { isLoading = false } }
         do {
             let allPersonas: [AgentPersona] = try await session.api.request("/agent-personas")
-            personas = allPersonas.filter { !Self.legacyRoles.contains($0.agentRole) }
-            profiles = try await session.api.request("/llm_profiles")
+            let loadedProfiles: [LLMProfile] = try await session.api.request("/llm_profiles")
+            guard globalReadID == requestID else { return }
             let modelReadID = UUID()
             let readerReadID = globalReaderReadID
             globalModelReadID = modelReadID
             let allBindings: [AgentBinding] = try await session.api.request("/agent-model-bindings")
+            guard globalReadID == requestID else { return }
+            personas = allPersonas.filter { Self.activeRoles.contains($0.agentRole) }
+            profiles = loadedProfiles
             if globalModelReadID == modelReadID {
-                var values = allBindings.filter { !Self.legacyRoles.contains($0.agentRole) }
+                var values = allBindings.filter { Self.activeRoles.contains($0.agentRole) }
                 if readerReadID != globalReaderReadID {
                     values.removeAll { $0.agentRole == "reader" }
                     values.append(contentsOf: bindings.filter { $0.agentRole == "reader" })
@@ -72,7 +77,7 @@ final class AgentSettingsStore: ObservableObject {
             guard personaReadID == readID, session.bookContextID == bookContext, BookPersonaResponsePolicy.accepts(
                 responseBookID: bookID, activeBookID: session.currentBook?.id, targetBookID: bookPersonasBookID
             ) else { return false }
-            bookPersonas = values.filter { !Self.legacyRoles.contains($0.agentRole) }
+            bookPersonas = values.filter { Self.activeRoles.contains($0.agentRole) }
             bookPersonasBookID = bookID
             sync.markOnline()
             return true
@@ -170,7 +175,7 @@ final class AgentSettingsStore: ObservableObject {
         do {
             let values: [BookAgentModelBinding] = try await session.api.request("/books/\(bookID)/agent-model-bindings")
             guard modelReadID == readID, session.bookContextID == bookContext, session.currentBook?.id == bookID, bookModelBindingsBookID == bookID else { return false }
-            var visible = values.filter { !Self.legacyRoles.contains($0.agentRole) }
+            var visible = values.filter { Self.activeRoles.contains($0.agentRole) }
             if readerReadID != bookReaderReadID {
                 visible.removeAll { $0.agentRole == "reader" }
                 visible.append(contentsOf: bookModelBindings.filter { $0.agentRole == "reader" })
@@ -646,4 +651,49 @@ private struct AgentBindingPayload: Encodable, Sendable {
 
 private struct AgentPersonaPayload: Encodable, Sendable {
     let editable_persona: String
+}
+
+extension AgentSettingsStore {
+    static let activeRoles = ["reader", "writer", "checker", "inspiration_creator"]
+
+    func saveRoleSettings(bookID: String?, role: String, update: RoleSettingsUpdate) async throws {
+        guard Self.activeRoles.contains(role) else { throw APIError.http(400, "角色不可用") }
+        let context = session.bookContextID
+        let key = "combined:\(bookID ?? "global"):\(role)"
+        guard settingOperations[key] == nil else { throw APIError.http(409, "该角色正在保存") }
+        settingOperations[key] = UUID()
+        defer { settingOperations[key] = nil }
+        if let bookID {
+            guard session.currentBook?.id == bookID, bookPersonasBookID == bookID,
+                  bookModelBindingsBookID == bookID else { throw CancellationError() }
+            let result: RoleSettingsResult<BookAgentPersona, BookAgentModelBinding> = try await session.api.request(
+                "/books/\(bookID)/agent-settings/\(role)", method: "PUT", body: update)
+            guard session.bookContextID == context, session.currentBook?.id == bookID,
+                  bookPersonasBookID == bookID, bookModelBindingsBookID == bookID,
+                  result.persona.agentRole == role, result.binding.agentRole == role else { throw CancellationError() }
+            personaReadID = UUID()
+            modelReadID = UUID()
+            if role == "reader" { bookReaderReadID = UUID() }
+            replaceBookPersona(result.persona, bookID: bookID)
+            replaceBookModelBinding(result.binding, bookID: bookID)
+            if role == "writer" { await refreshBookReaderBinding() }
+        } else {
+            let result: RoleSettingsResult<AgentPersona, AgentBinding> = try await session.api.request(
+                "/agent-settings/\(role)", method: "PUT", body: update)
+            guard result.persona.agentRole == role, result.binding.agentRole == role else { throw CancellationError() }
+            globalReadID = UUID()
+            isLoading = false
+            if let index = personas.firstIndex(where: { $0.agentRole == role }) {
+                personas[index] = result.persona
+            } else {
+                personas.append(result.persona)
+            }
+            await applyGlobalModelSave(result.binding)
+            if let id = session.currentBook?.id, bookPersonasBookID == id {
+                _ = await loadBookPersonas(bookID: id)
+                _ = await loadBookModelBindings(bookID: id)
+            }
+        }
+        sync.markOnline()
+    }
 }

@@ -91,6 +91,7 @@ struct V2IOSWorldEditorView: View {
     @State private var showingLeaveConfirmation = false
     @State private var loadedBookID: String?
     @State private var loadedContextID: UUID?
+    @State private var loadedRevision: Int?
     @State private var submissionID: UUID?
 
     var body: some View {
@@ -143,15 +144,19 @@ struct V2IOSWorldEditorView: View {
             Text("离开后，未保存的世界观修改不会保留。")
         }
         .onAppear {
-            guard !loaded else { return }
-            title = session.currentBook?.title ?? ""
-            initialText = session.currentBook?.worldSetting ?? ""
+            guard !loaded, let book = session.currentBook else { return }
+            title = book.title
+            initialText = book.worldSetting
             text = initialText
             loaded = true
-            loadedBookID = session.currentBook?.id
+            loadedBookID = book.id
             loadedContextID = session.bookContextID
+            loadedRevision = book.contentRevision
         }
-        .onDisappear { submissionID = nil }
+        .onDisappear {
+            submissionID = nil
+            saving = false
+        }
     }
 
     private var isDirty: Bool { loaded && text != initialText }
@@ -167,22 +172,33 @@ struct V2IOSWorldEditorView: View {
             if !isDirty { dismiss() }
             return
         }
-        guard session.currentBook?.id == loadedBookID, session.bookContextID == loadedContextID else { return }
-        let submittedTitle = title, submittedText = text
+        guard let bookID = loadedBookID, let bookContextID = loadedContextID, let revision = loadedRevision,
+              session.currentBook?.id == bookID, session.bookContextID == bookContextID else { return }
+        let submittedTitle = title
+        let submittedText = text
         let id = UUID()
         submissionID = id
         saving = true
         Task {
-            guard submissionID == id, session.currentBook?.id == loadedBookID, session.bookContextID == loadedContextID else {
-                saving = false; submissionID = nil; return
+            defer {
+                if submissionID == id {
+                    saving = false
+                    submissionID = nil
+                }
             }
-            let didSave = await workspace.saveBook(title: submittedTitle, world: submittedText)
-            guard submissionID == id else { return }
-            saving = false
-            submissionID = nil
-            guard didSave, session.currentBook?.id == loadedBookID, session.bookContextID == loadedContextID else { return }
-            initialText = submittedText
-            if text == submittedText, title == submittedTitle { dismiss() }
+            guard submissionID == id, session.currentBook?.id == bookID, session.bookContextID == bookContextID else { return }
+            guard session.currentBook?.contentRevision == revision else {
+                session.notices.publish("书籍资料已更新。当前输入仍保留，请对照最新书名和世界观后再编辑。")
+                return
+            }
+            let saved = await workspace.saveBook(title: submittedTitle, world: submittedText,
+                                                 bookID: bookID, bookContextID: bookContextID, expectedRevision: revision)
+            guard submissionID == id, let saved,
+                  session.currentBook?.id == bookID, session.bookContextID == bookContextID else { return }
+            loadedRevision = saved.contentRevision
+            title = saved.title
+            initialText = saved.worldSetting
+            if text == submittedText { dismiss() }
         }
     }
 }
@@ -206,7 +222,7 @@ struct V2IOSCharactersView: View {
                         ContentUnavailableView(
                             "还没有人物",
                             systemImage: "person.2",
-                            description: Text("新增人物后，可以在章节中选择他们出场。")
+                            description: Text("新增人物后，可为章节选择参考人物。")
                         )
                         .frame(maxWidth: .infinity, minHeight: 250)
                     } else {
@@ -223,7 +239,7 @@ struct V2IOSCharactersView: View {
                 .padding(.vertical, 16)
             }
             .v2IOSNoticeOverlay()
-            .navigationTitle("人物")
+            .navigationTitle("人物卡")
             .toolbar {
                 if path.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
@@ -278,15 +294,15 @@ private struct V2IOSCharacterRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            V2IOSCharacterAvatar(character: character, diameter: 36)
             VStack(alignment: .leading, spacing: 5) {
                 Text(character.name.v2IOSTrimmed.isEmpty ? "未命名人物" : character.name)
                     .font(V2DeskType.prose(17, weight: .medium))
                     .foregroundStyle(Color.primary)
                     .lineLimit(2)
-                Text(character.role.v2IOSTrimmed.isEmpty ? archiveSummary : character.role)
-                    .font(V2DeskType.control(12.5))
-                    .foregroundStyle(Color.secondary)
-                    .lineLimit(2)
+                if !character.role.v2IOSTrimmed.isEmpty {
+                    Text(character.role).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
             Spacer(minLength: 12)
             Image(systemName: "chevron.right")
@@ -301,9 +317,7 @@ private struct V2IOSCharacterRow: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var archiveSummary: String {
-        character.events.isEmpty ? "还没有归档记录" : "\(character.events.count) 章有归档记录"
-    }
+
 }
 
 private struct V2IOSCharacterDetailView: View {
@@ -330,10 +344,9 @@ private struct V2IOSCharacterDetailView: View {
                 V2IOSCharacterField(label: "姓名", text: $edited.name, field: .name, focusedField: $focusedField)
                 V2IOSCharacterField(label: "身份", text: $edited.role, field: .role, focusedField: $focusedField)
                 V2IOSCharacterField(label: "人物设定", text: $edited.fixedProfile, field: .profile, focusedField: $focusedField, multiline: true)
-                archive
                 V2IOSSecondaryButton(title: "删除人物", tone: .danger) { showingDelete = true }
                     .disabled(saving)
-                    .accessibilityHint("删除人物及其归档记录，正文不会改变")
+                    .accessibilityHint("删除人物卡及其章节关联")
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 18)
@@ -370,7 +383,7 @@ private struct V2IOSCharacterDetailView: View {
             Button("删除人物", role: .destructive) { delete() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("人物设定和从正文整理出的归档记录都会从这本书移除；章节正文不会改变。")
+            Text("这张人物卡和它的章节关联会被移除。")
         }
         .onAppear(perform: syncSheetLeaveCoordinator)
         .onChange(of: isDirty) { _, _ in syncSheetLeaveCoordinator() }
@@ -379,34 +392,6 @@ private struct V2IOSCharacterDetailView: View {
     }
 
     private var isDirty: Bool { edited != original }
-
-    @ViewBuilder private var archive: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            V2IOSSectionLabel(title: "整理自正文 · 只读")
-            if edited.events.isEmpty {
-                Text("还没有归档记录")
-                    .font(V2DeskType.control(13))
-                    .foregroundStyle(Color.secondary)
-                    .frame(maxWidth: .infinity, minHeight: V2DeskMetric.mobileTapTarget, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .v2IOSPaper(.rail)
-            } else {
-                ForEach(edited.events) { event in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(event.eventText).font(V2DeskType.prose(14.5)).lineSpacing(4)
-                        Text(event.chapterIndex.map { "第 \($0) 章" } ?? "来源章节")
-                            .font(V2DeskType.control(11.5))
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .v2IOSPaper(.rail)
-                    .overlay { if event.editable == false { V2IOSStripedSurface().opacity(0.24) } }
-                    .accessibilityLabel("归档记录：\(event.eventText)")
-                }
-            }
-        }
-    }
 
     private func requestDismiss() {
         guard !saving else { return }
@@ -489,12 +474,13 @@ private struct V2IOSCharacterField: View {
     }
 }
 
-struct V2IOSNewChapterCharacterSheet: View {
+private struct V2IOSNewChapterCharacterSheet: View {
     let context: ChapterInteractionContext
+    let onCreated: (Character) -> Void
     @StateObject private var leaveCoordinator = V2IOSCharacterSheetLeaveCoordinator()
 
     var body: some View {
-        NavigationStack { V2IOSNewCharacterView(chapterContext: context) }
+        NavigationStack { V2IOSNewCharacterView(chapterContext: context, onCreated: onCreated) }
             .environmentObject(leaveCoordinator)
             .v2IOSPage()
             .background(V2IOSDismissAttemptObserver(
@@ -509,6 +495,7 @@ struct V2IOSNewChapterCharacterSheet: View {
 
 private struct V2IOSNewCharacterView: View {
     var chapterContext: ChapterInteractionContext? = nil
+    var onCreated: ((Character) -> Void)? = nil
     @EnvironmentObject private var editor: ChapterEditorStore
     @EnvironmentObject private var workspace: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
@@ -546,7 +533,7 @@ private struct V2IOSNewCharacterView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button(saving ? "创建中" : (chapterContext == nil ? "创建" : "创建并加入本章"), action: create)
+                Button(saving ? "创建中" : (chapterContext == nil ? "创建" : "创建并选中"), action: create)
                     .disabled(saving || name.v2IOSTrimmed.isEmpty)
             }
             ToolbarItemGroup(placement: .keyboard) {
@@ -617,10 +604,8 @@ private struct V2IOSNewCharacterView: View {
             guard let created, session.currentBook?.id == bookID, session.bookContextID == context,
                   name == submittedName, role == submittedRole, profile == submittedProfile else { return }
             if let chapterReceipt {
-                guard ownsChapterContext(chapterReceipt), let chapter = editor.currentChapter,
-                      let links = chapterReceipt.addingCharacter(created, to: chapter) else { return }
-                // Merge into the latest selection, never the pre-request copy.
-                editor.setCharacterLinks(links)
+                guard ownsChapterContext(chapterReceipt) else { return }
+                onCreated?(created)
             }
             dismiss()
         }
@@ -636,6 +621,7 @@ struct V2IOSInspirationSheet: View {
     @EnvironmentObject private var editor: ChapterEditorStore
     @EnvironmentObject private var inspiration: InspirationCreatorStore
     @EnvironmentObject private var chapterActions: V2IOSChapterActionCoordinator
+    @EnvironmentObject private var sync: ClientSyncStore
     @Binding var selectedDetent: PresentationDetent
     @State private var addingID: String?
 
@@ -670,11 +656,11 @@ struct V2IOSInspirationSheet: View {
 
     private var sheetContents: some View {
         VStack(alignment: .leading, spacing: 16) {
-            V2IOSSheetHeader(title: "找方向", dismiss: dismiss.callAsFunction, dismissTitle: "完成")
+            V2IOSSheetHeader(title: "找灵感", dismiss: dismiss.callAsFunction, dismissTitle: "完成")
             TextField("本章推进边界（可选）", text: $inspiration.pacingBoundary)
                 .font(V2DeskType.prose(14)).textFieldStyle(.plain).padding(13).v2IOSPaper()
                 .disabled(!canEditChapter)
-            if inspiration.isLoading { ProgressView("正在找方向").frame(maxWidth: .infinity, minHeight: 120) }
+            if inspiration.isLoading { ProgressView("正在找灵感").frame(maxWidth: .infinity, minHeight: 120) }
             if let error = inspiration.errorMessage {
                 Text(error).font(V2DeskType.control(13)).foregroundStyle(Color.red).padding(13).v2IOSPaper(.card)
             }
@@ -685,7 +671,7 @@ struct V2IOSInspirationSheet: View {
             ForEach(inspiration.cards) { card in
                 VStack(alignment: .leading, spacing: 12) {
                     Text(card.body).font(V2DeskType.prose(14.5)).lineSpacing(6)
-                    V2IOSSecondaryButton(title: inspiration.adoptedCardIDs.contains(card.id) || addingID == card.id ? "已加入意图" : (isStale ? "仍加入意图" : "加入意图")) { add(card) }
+                    V2IOSSecondaryButton(title: inspiration.adoptedCardIDs.contains(card.id) || addingID == card.id ? "已加入 Bible" : (isStale ? "仍追加到 Bible" : "追加到 Bible")) { add(card) }
                         .disabled(!canEditChapter || inspiration.adoptedCardIDs.contains(card.id) || addingID == card.id)
                 }.padding(14).v2IOSPaper(.manuscriptPaper)
             }
@@ -693,7 +679,7 @@ struct V2IOSInspirationSheet: View {
                 V2IOSSecondaryButton(title: "撤销这次加入", tone: .accent) { undo() }
                     .disabled(!canEditChapter)
             }
-            V2IOSPrimaryButton(title: isStale ? "按最新内容重想" : (inspiration.cards.isEmpty ? "开始找灵感" : "换三个"), disabled: inspiration.isLoading || !canEditChapter || chapterActions.busy || !chapterActions.canMutate(editor: editor)) {
+            V2IOSPrimaryButton(title: isStale ? "按最新内容重想" : (inspiration.cards.isEmpty ? "开始找灵感" : "换一批"), disabled: inspiration.isLoading || !canEditChapter || !sync.networkActionsAvailable || chapterActions.busy || !chapterActions.canMutate(editor: editor)) {
                 selectedDetent = .large
                 if let chapter = editor.currentChapter { inspiration.generate(for: chapter) }
             }
@@ -750,5 +736,130 @@ struct V2IOSSheetHeader: View {
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 52)
+    }
+}
+
+struct V2IOSReferencePeopleSheet: View {
+    let chapter: Chapter
+    @ObservedObject var actions: V2IOSChapterActionCoordinator
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var workspace: WorkspaceStore
+    @EnvironmentObject private var editor: ChapterEditorStore
+    @EnvironmentObject private var characters: CharactersStore
+    @EnvironmentObject private var sync: ClientSyncStore
+    @EnvironmentObject private var notices: NoticeBus
+    @State private var receipt: ChapterInteractionContext?
+    @State private var original: [ChapterLink] = []
+    @State private var selection: [ChapterLink] = []
+    @State private var createContext: ChapterInteractionContext?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("所选人物卡会提供给 Writer 作参考。谁出场由 Bible 决定。")
+                        .font(.subheadline).foregroundStyle(.secondary).padding(.bottom, 16)
+                    if visibleCharacters.isEmpty {
+                        Text(canEdit ? "还没有人物卡" : "本章没有参考人物")
+                            .font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 10)
+                    }
+                    ForEach(visibleCharacters) { character in
+                        let link = ChapterLink(characterId: character.id)
+                        let selected = selection.contains(link)
+                        Button {
+                            if let index = selection.firstIndex(of: link) { selection.remove(at: index) }
+                            else { selection.append(link) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                V2IOSCharacterAvatar(character: character, diameter: 36)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(character.name).font(.body.weight(.medium)).foregroundStyle(.primary)
+                                    if !character.role.v2IOSTrimmed.isEmpty {
+                                        Text(character.role).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if canEdit {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .foregroundStyle(selected ? V2IOSColors.blue : .secondary)
+                                        .font(.title3)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canEdit)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        Divider()
+                    }
+                    if canEdit {
+                        Button {
+                            guard sync.networkActionsAvailable, let receipt, owns(receipt) else { return }
+                            createContext = receipt
+                        } label: {
+                            Label("新增人物", systemImage: "plus")
+                                .frame(minHeight: 44)
+                        }
+                        .disabled(!sync.networkActionsAvailable)
+                    }
+                }
+                .padding(20)
+            }
+            .v2IOSPage()
+            .v2IOSNoticeOverlay()
+            .navigationTitle("本章参考人物")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if canEdit {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消", action: dismiss.callAsFunction) }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(canEdit ? "完成选择（\(selection.count)）" : "完成", action: commit)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .sheet(item: $createContext) { context in
+            V2IOSNewChapterCharacterSheet(context: context) { created in
+                guard owns(context) else { return }
+                let link = ChapterLink(characterId: created.id)
+                if !selection.contains(link) { selection.append(link) }
+            }
+        }
+        .onAppear {
+            guard receipt == nil else { return }
+            receipt = actions.context(chapterID: chapter.id, bookID: chapter.bookId,
+                                      editor: editor, session: session, workspace: workspace)
+            original = editor.currentChapter?.id == chapter.id ? editor.currentChapter?.characterLinks ?? [] : chapter.characterLinks
+            selection = original
+        }
+    }
+
+    private var canEdit: Bool {
+        guard let receipt, owns(receipt) else { return false }
+        return ChapterEditingPolicy.canEdit(editor.currentChapter) && actions.canMutate(editor: editor) && !actions.busy
+    }
+
+    private var visibleCharacters: [Character] {
+        if canEdit { return characters.characters }
+        return characters.characters.filter { selection.contains(ChapterLink(characterId: $0.id)) }
+    }
+
+    private func owns(_ context: ChapterInteractionContext) -> Bool {
+        actions.owns(context, editor: editor, session: session, workspace: workspace)
+    }
+
+    private func commit() {
+        guard canEdit, selection != original else { dismiss(); return }
+        guard editor.currentChapter?.characterLinks == original else {
+            notices.publish("参考人物已在别处变化，请关闭后重新选择。")
+            return
+        }
+        editor.setCharacterLinks(selection)
+        editor.persistLocalDraftIfNeeded()
+        dismiss()
     }
 }

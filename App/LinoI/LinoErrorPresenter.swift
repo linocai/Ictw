@@ -16,39 +16,15 @@ import Foundation
 /// constraints explicitly forbid.
 enum LinoErrorPresenter {
 
-    /// Legacy records can contain internal English schema errors. Preserve
-    /// readable author guidance, but never make that protocol the explanation.
-    static func archiveValidationReason(_ message: String?) -> String {
-        let text = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.contains("relationship fact must have exactly two participants") {
-            return "人物关系记录未明确对应的两个人物"
-        }
-        let prose = text.replacingOccurrences(of: "Extractor", with: "记忆整理")
-            .replacingOccurrences(of: "Bible", with: "本章剧情要求")
-        if prose.isEmpty || prose.range(of: "[A-Za-z_]{2,}", options: .regularExpression) != nil {
-            return "模型返回的记忆整理结果不完整或不一致，请重新整理"
-        }
-        return text
-    }
-
     // MARK: - Public entry points
 
-    /// Presents a terminal (`phase == "failed"`) `WriteJobStatus`. Reads
-/// `errorCode` + `errorContext` for the environment/model/upstream
-    /// pieces, and — for deterministic Writer validation failures — folds in the
-    /// `unselected_character` violation's `names` so the message names the
-    /// actual character(s) instead of a generic "validation failed".
     static func present(jobFailure status: WriteJobStatus, chapter: Chapter? = nil) -> (message: String, critical: Bool) {
         let code = status.errorCode
         let context = status.errorContext
         let entry = code.flatMap(tableEntry)
         let checkerProtocolFailure = ["checker_invalid_response", "checker_failed", "checker_start_failed", "checker_retry_start_failed", "checker_retry_failed"].contains(code)
         let preciseCheckerReason = checkerProtocolFailure ? checkerReason(context?.reasonCode) : nil
-        let reason = annotate(
-            reason: preciseCheckerReason ?? status.specificFailureReason ?? entry?.reason ?? status.errorMessage ?? "具体原因尚未确定",
-            code: code,
-            violations: status.violations
-        )
+        let reason = preciseCheckerReason ?? status.specificFailureReason ?? entry?.reason ?? status.errorMessage ?? "具体原因尚未确定"
         let base = compose(
             agentRole: context?.agentRole,
             modelName: context?.modelName,
@@ -65,7 +41,6 @@ enum LinoErrorPresenter {
         )
         let manuscriptState = context?.manuscriptState
             ?? (status.checkerTarget == "visible_draft" && status.chapter != nil ? "visible_draft" : nil)
-            ?? (status.kind == "extract" && (status.chapter ?? chapter)?.status == "finalized" ? "accepted" : nil)
         let message = failureDetail(
             base: base,
             manuscriptState: manuscriptState,
@@ -145,7 +120,7 @@ enum LinoErrorPresenter {
             let stage = stageLabel(failure.failureStage)
             let base = stage == nil ? basic.message : "\(stage!)：\(basic.message)"
             return (failureDetail(base: base, manuscriptState: failure.manuscriptState,
-                operation: failure.failureStage == "extracting" ? "extract" : failure.failureStage == "checking" ? "check" : nil,
+                operation: failure.failureStage == "checking" ? "check" : nil,
                 action: failure.failureStage == "accepting"
                     ? "先刷新当前章节与任务状态，确认是否已经接受；确认前不要重复接受"
                     : "请按当前章节提示处理后重试；若状态不明，先刷新任务状态",
@@ -261,7 +236,6 @@ enum LinoErrorPresenter {
         case "validating": return "正文程序校验"
         case "checking": return "本章审稿"
         case "accepting": return "接受正文"
-        case "extracting": return "整理记忆"
         case "persisting": return "保存结果"
         default: return nil
         }
@@ -275,7 +249,6 @@ enum LinoErrorPresenter {
         case "generated_candidate_retained": state = "生成稿已保留，当前正文未被替换"
         case "accepted":
             switch operation {
-            case "extract": state = "正文已接受；仅记忆整理未完成"
             case "check": state = "正文已接受；本次检查未形成结论，已接受正文保持不变"
             default: state = "正文已接受；本次失败不撤销接受"
             }
@@ -296,7 +269,6 @@ enum LinoErrorPresenter {
             return "请重新复查当前正文"
         }
         if status.kind == "reader" { return "打开本章背景，处理原因后可重新刷新" }
-        if status.kind == "extract" { return "可在本章背景查看已有的历史资料" }
         if status.kind == "write", ChapterJobFailureStage.resolve(status) != nil {
             return "按本章提示处理原因后，可重新生成"
         }
@@ -415,32 +387,16 @@ enum LinoErrorPresenter {
 
     private static func sectionLabel(for agentRole: String?) -> String {
         switch agentRole {
-        case "memory_selector": return "选记忆"
         case "reader": return "整理前文背景"
         case "writer": return "写正文"
         case "checker": return "本章审稿"
-        case "reviser": return "旧版任务记录"
-        case "extractor": return "提取归档"
         case "inspiration_creator": return "灵感创造师"
         default: return "App↔后端"
         }
     }
 
-    /// Deterministic Writer validation failures can carry an
-    /// `unselected_character` entry with a
-    /// concrete `names` list, letting the message name the actual
-    /// character(s) instead of stopping at "未通过程序校验".
-    private static func annotate(reason: String, code: String?, violations: [Violation]?) -> String {
-        guard ["revision_failed", "writer_validation_failed"].contains(code),
-              let names = violations?.first(where: { $0.code == "unselected_character" })?.names,
-              !names.isEmpty else { return reason }
-        return "\(reason)，其中包含未获准人物：\(names.joined(separator: "、"))"
-    }
-
     private static func interruptedSuggestion(for status: WriteJobStatus) -> String {
         switch ChapterJobFailureStage.resolve(status) {
-        case .extraction:
-            return "可在本章背景查看已有的历史资料"
         case .bibleChecking:
             return status.checkerTarget == "visible_draft" ? "请重新复查" : "请刷新当前章节后继续"
         case .memorySelection, .drafting, .deterministicValidation:
@@ -515,12 +471,7 @@ enum LinoErrorPresenter {
         case "writer_validation_failed":
             return Entry(
                 reason: "新正文未通过确定性校验",
-                suggestion: "失败稿只在后端留档，正文区仍显示生成前草稿；调整人物后请重新生成"
-            )
-        case "memory_selection_invalid":
-            return Entry(
-                reason: "Memory Selector 两次都没有给出合格的精炼记忆",
-                suggestion: "请重试；若持续出现，请调整 Memory Selector 人格或模型配置"
+                suggestion: "失败稿只在后端留档，正文区仍显示生成前草稿；请重新生成"
             )
         case "checker_invalid_response", "checker_failed", "checker_start_failed", "checker_retry_start_failed", "checker_retry_failed":
             return Entry(reason: "检查未能完成，尚未得到可用结论", suggestion: "请重新复查")
@@ -531,14 +482,6 @@ enum LinoErrorPresenter {
             )
         case "write_failed":
             return Entry(reason: "写作任务出现意外错误", suggestion: "请重试；若持续出现，请联系管理员")
-        case "extract_failed":
-            return Entry(reason: "提取任务出现意外错误", suggestion: "请重试；若持续出现，请联系管理员")
-        case "archive_validation_failed":
-            return Entry(reason: "正文已接受，但记忆归档未通过确定性校验", suggestion: "可直接重新归档，无需再次检查 Bible")
-        case "archive_input_changed", "prior_state_changed":
-            return Entry(reason: "正文或前置有效状态已变化，旧归档不再适用", suggestion: "正文仍保持已接受；请重新归档")
-        case "archive_cancelled":
-            return Entry(reason: "正文已接受，但记忆归档已取消", suggestion: "可直接重新归档")
         case "chapter_missing":
             return Entry(reason: "章节不存在，可能已被删除", suggestion: "请返回书架重新进入")
         case "interrupted":
@@ -548,31 +491,21 @@ enum LinoErrorPresenter {
         case "chapter_finalized":
             // The reason must not prescribe a different route than the
             // suggestion: composed together they read as one sentence, and
-            // "需先重新编辑" contradicted the 「重写本章」 the suggestion sends
+            // "需先重新编辑" contradicted the 「重新编辑」 the suggestion sends
             // the author to.
-            return Entry(reason: "本章已完成，正文不能直接生成", suggestion: "请改用「重写本章」")
+            return Entry(reason: "本章已完成，正文不能直接生成", suggestion: "请改用「重新编辑」")
         case "chapter_not_last":
-            return Entry(reason: "只能删除全书最后一章", suggestion: "请先删除它后面的章节，或改用「重写本章」")
+            return Entry(reason: "只能删除全书最后一章", suggestion: "请先删除它后面的章节，或改用「重新编辑」")
         case "write_running":
             return Entry(reason: "写作正在进行中", suggestion: "请等待当前任务完成后再试")
-        case "unselected_characters_in_bible":
-            return Entry(reason: "本章剧情 Bible 出现了未选择人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
-        case "ambiguous_character_name":
-            return Entry(reason: "同书存在无法区分的重名人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
         case "bible_empty":
             return Entry(reason: "本章剧情 Bible 不能为空", suggestion: "请先填写本章剧情 Bible")
         case "checker_override_required":
             return Entry(reason: "当前正文没有可用的 Bible 检查结论", suggestion: "请先重新复查；如需忽略检查，再明确选择仍然接受")
         case "checker_preflight_failed":
-            return Entry(reason: "接受前的程序校验未通过", suggestion: "请按原因修正正文或人物后再接受")
+            return Entry(reason: "接受前的程序校验未通过", suggestion: "请按提示检查正文后再接受")
 
-        // violations 明细 code（拼进 revision_failed 的 detail；单独枚举以便任何
-        // 按 code 查表的调用点复用同一口径）
-        case "unselected_character":
-            return Entry(reason: "正文含未获准人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
-        case "ambiguous_character":
-            return Entry(reason: "正文含重名人物", suggestion: "这是旧版检查结果，请重新复查当前正文")
-        case "word_count":
+        case "word_count", "minimum_length":
             return Entry(reason: "正文未达到最低 4000 字", suggestion: "请补充本章剧情后重新生成")
         case "empty_body":
             return Entry(reason: "正文为空", suggestion: "请重新生成")

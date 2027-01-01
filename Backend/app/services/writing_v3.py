@@ -19,18 +19,18 @@ from app.services.checker_v3 import check_visible
 from app.services.checker_validation import CheckerValidationError, checker_failure_message
 from app.services.content_revisions import begin_sqlite_write_cas, bump_content_revision
 from app.services.context import draft_fingerprint, draft_violations, nonspace_len
-from app.services.production_context import is_frozen_input_current
+from app.services.production_context import _sha256, input_proof, is_frozen_input_current
 from app.services.reader_context import make_snapshot, prepare_reader_input, reader_input_key, writer_message
-from app.services.search_index import rebuild_book_search_index
+from app.services.search_index import index_chapter
 from app.services.write_jobs import (
     TERMINAL_PHASES,
-    VISIBLE_DRAFT_PROTOCOL,
     WriteJob,
     _apply_job_phase,
     _error_context,
     _normal_finish_or_raise,
     _record_llm,
     _run_writer,
+    _safe_llm_code,
     _safe_llm_message,
     _should_stop,
     write_registry,
@@ -45,11 +45,12 @@ class VisibleDraftJob(WriteJob):
         self, chapter: Chapter, job_id: str, kind: str, *, key: str, has_history: bool,
         background: str | None, resolve_model: Callable,
     ) -> None:
-        super().__init__(
-            chapter.id, job_id=job_id, kind=kind, bible_snapshot=chapter.user_prompt,
-            baseline_text=chapter.draft_text, baseline_status="draft_ready" if chapter.draft_text.strip() else "draft",
-            chapter_write_generation=chapter.write_generation, protocol_version=VISIBLE_DRAFT_PROTOCOL,
-        )
+        super().__init__(chapter.id, job_id=job_id, kind=kind)
+        self.bible_snapshot = chapter.user_prompt
+        self.bible_sha256 = _sha256(chapter.user_prompt)
+        self.chapter_write_generation = chapter.write_generation
+        self.writer: WriterAgent | None = None
+        self.checker_draft_text = ""
         self.key = key
         self.has_history = has_history
         self.background = background
@@ -77,9 +78,12 @@ def _change(
     apply: Callable[[Session, Chapter, JobRun], dict[str, Any] | None], *, require_owner: bool = True,
 ) -> None:
     """Check durable ownership, then commit a single phase and its effects."""
-    def persist() -> str:
-        with sf() as db:
-            begin_sqlite_write_cas(db)
+    with sf() as db:
+        # Compete with cancellation and author edits on the same transaction
+        # boundary before reserving the in-memory persistence slot.
+        begin_sqlite_write_cas(db)
+
+        def persist() -> str:
             run = db.get(JobRun, job.job_id)
             chapter = db.get(Chapter, job.chapter_id)
             if run is None or chapter is None or run.phase in TERMINAL_PHASES:
@@ -92,8 +96,8 @@ def _change(
             db.commit()
             return persisted_phase
 
-    if not write_registry.persist_if_current(job, persist, phase=phase, terminal=phase in TERMINAL_PHASES):
-        raise _Stopped
+        if not write_registry.persist_if_current(job, persist, phase=phase, terminal=phase in TERMINAL_PHASES):
+            raise _Stopped
 
 
 def _prove_reader_key(db: Session, chapter: Chapter, job: VisibleDraftJob) -> None:
@@ -126,11 +130,14 @@ def _call(job: VisibleDraftJob, sf: sessionmaker[Session], client: Any, invoke: 
     try:
         result = invoke()
     except LLMError as exc:
-        _record_llm(sf, job.role, client, start, exc.code, job, upstream_reason=exc.upstream_reason)
+        _record_llm(sf, job.role, client, start, _safe_llm_code(exc), job, upstream_reason=exc.upstream_reason)
         exc.agent_role, exc.model_name = job.role, getattr(client, "model_name", None)
         raise
     except CheckerValidationError:
         _record_llm(sf, job.role, client, start, "checker_invalid_response", job)
+        raise
+    except Exception:
+        _record_llm(sf, job.role, client, start, "writing_task_failed", job)
         raise
     _record_llm(sf, job.role, client, start, None, job)
     return result
@@ -180,7 +187,8 @@ def bind_visible_draft(
         ChapterDraftCandidate.chapter_id == chapter.id, ChapterDraftCandidate.is_current.is_(True),
     ).values(is_current=False))
     candidate.is_current = True
-    candidate.checker_input_snapshot = snapshot
+    proof = input_proof(snapshot)
+    candidate.checker_input_snapshot = proof
     candidate.checker_input_fingerprint = snapshot["input_fingerprint"]
     candidate.latest_checker_attempt_id = job.job_id
     db.add(candidate)
@@ -188,13 +196,13 @@ def bind_visible_draft(
     job.checker_snapshot = snapshot
     job.checker_draft_text = candidate.draft_text
     return {
-        "input_snapshot": snapshot, "input_fingerprint": snapshot["input_fingerprint"],
+        "input_snapshot": proof, "input_fingerprint": proof["input_fingerprint"],
         "candidate_id": candidate.id, "draft_fingerprint": candidate.draft_fingerprint,
     }
 
 
 def bind_manual_check(db: Session, chapter: Chapter, job: VisibleDraftJob, run: JobRun) -> None:
-    snapshot = make_snapshot(db, chapter, chapter.draft_text, key=job.key, background=job.background or "")
+    snapshot = make_snapshot(chapter, chapter.draft_text, key=job.key, background=job.background or "")
     candidate = _new_candidate(job, chapter, chapter.draft_text, 1, [])
     for field, value in bind_visible_draft(db, chapter, job, candidate, snapshot).items():
         setattr(run, field, value)
@@ -206,14 +214,14 @@ def _write(job: VisibleDraftJob, sf: sessionmaker[Session]) -> None:
         background = _read_background(job, sf)
         _change(job, sf, "writing", lambda db, chapter, _run: _cache_reader_background(db, chapter, job, background))
     client, persona, _ = _resolve_model(job, sf, "writer")
-    job.writer = WriterAgent(client, persona)
+    writer = job.writer = WriterAgent(client, persona)
 
     with sf() as db:
         chapter = db.get(Chapter, job.chapter_id)
         if chapter is None or chapter.write_generation != job.chapter_write_generation or _should_stop(job):
             raise _OwnershipLost
         _prove_reader_key(db, chapter, job)
-        snapshot = make_snapshot(db, chapter, chapter.draft_text, key=job.key, background=background)
+        snapshot = make_snapshot(chapter, chapter.draft_text, key=job.key, background=background)
     message = writer_message(snapshot)
 
     def start_attempt(db: Session, chapter: Chapter, _run: JobRun) -> dict[str, Any]:
@@ -226,13 +234,13 @@ def _write(job: VisibleDraftJob, sf: sessionmaker[Session]) -> None:
         if _should_stop(job) or job.is_terminal:
             raise _Stopped
         try:
-            new_draft = _run_writer(job, sf, message)
+            new_draft = _run_writer(job, sf, writer, message)
         except LLMError as exc:
             if attempt == 1 and exc.code == "llm_output_truncated":
                 continue
             raise
-        _normal_finish_or_raise(job, "writer", job.writer)
-        raw_finish = job.writer.finish_reason
+        _normal_finish_or_raise(writer)
+        raw_finish = writer.finish_reason
         if raw_finish and safe_finish_reason(raw_finish) not in {"stop", "end_turn", "completed", "complete", "length"}:
             raise LLMError("模型输出未正常结束", code="llm_invalid_finish", finish_reason=raw_finish)
         _change(job, sf, "validating", lambda _db, _chapter, _run: None)
@@ -246,28 +254,30 @@ def _validate_and_promote(
     background: str, new_draft: str, attempt: int,
 ) -> bool:
     finish = job.writer.finish_reason if job.writer else None
-    # A stream must report a recognized completion reason. Keep raw upstream
-    # values out of both the candidate record and the public violation text.
-    finish = safe_finish_reason(finish) or "other"
+    # The transport may verify a normal DONE-only stream without receiving
+    # a provider finish reason. Candidate and audit records keep the raw reason.
+    normalized = safe_finish_reason(finish)
+    if normalized is None:
+        normalized = "stream_done" if finish is None and job.writer and job.writer.stream_completed else "other"
     violations = []
 
     def validate(db: Session, chapter: Chapter, _run: JobRun) -> dict[str, Any]:
         nonlocal violations
         if chapter.status != "writing" or not is_frozen_input_current(db, chapter, snapshot):
             raise _JobFailure("production_input_changed", "写作参考资料已更新，原正文已保留，请重新生成")
-        violations = draft_violations(db, chapter, new_draft, finish)
+        violations = draft_violations(new_draft, normalized)
         candidate = _new_candidate(job, chapter, new_draft, attempt, violations)
         if violations:
             db.add(candidate)
             return {"violations": violations}
 
-        checker_snapshot = make_snapshot(db, chapter, new_draft, key=job.key, background=background)
+        checker_snapshot = make_snapshot(chapter, new_draft, key=job.key, background=background)
         chapter.draft_text = new_draft
         chapter.status = "draft_ready"
         chapter.source = "agent"
         bump_content_revision(chapter)
         fields = bind_visible_draft(db, chapter, job, candidate, checker_snapshot)
-        rebuild_book_search_index(db, chapter.book_id)
+        index_chapter(db, chapter)
         return {**fields, "phase": "checking", "violations": None}
 
     # The new draft, revision and checking phase are committed together.
@@ -306,12 +316,7 @@ def _failure_fields(job: VisibleDraftJob, error: Exception) -> dict[str, Any]:
     if isinstance(error, _JobFailure):
         code, message = error.code, error.message
     elif isinstance(error, LLMError):
-        code = error.code
-        message = {
-            "reader_history_incomplete": "此前有定稿正文缺失，请补齐后重新整理背景",
-            "llm_context_length_exceeded": "模型无法容纳完整前文，请使用支持更长上下文的模型",
-            "llm_invalid_finish": "模型输出未正常结束",
-        }.get(code, _safe_llm_message(error))
+        code, message = _safe_llm_code(error), _safe_llm_message(error)
         context.update(_error_context(error))
     elif isinstance(error, LLMConfigurationError):
         code, message = error.code, error.message

@@ -2,16 +2,53 @@ import SwiftUI
 
 // MARK: - Clean-room macOS primitives
 
-/// The macOS v2 surface deliberately has its own primitives.  It consumes the
-/// shared v2 tokens, but none of the v1 card, toolbar, or control styles.
-struct V2MacDeskSurface<Content: View>: View {
-    let token: V2DeskColorToken
-    @ViewBuilder var content: Content
+enum V2MacStyle {
+    static let blue = V2DeskPalette.hex(0x087AFF)
+    static let paper = Color(nsColor: .textBackgroundColor)
 
-    @Environment(\.colorScheme) private var colorScheme
+    static func rail(scheme: ColorScheme) -> Color {
+        V2DeskPalette.hex(scheme == .dark ? 0x282A2D : 0xF2F3F6)
+    }
+}
+
+struct V2MacBookCover: View {
+    let title: String
+
+    private var shade: Color {
+        let colors: [UInt32] = [0x386A84, 0x5E536C, 0x586F5C, 0x815A53, 0x3C5875]
+        let index = title.unicodeScalars.reduce(0) { ($0 + Int($1.value)) % colors.count }
+        return V2DeskPalette.hex(colors[index])
+    }
 
     var body: some View {
-        content.background(V2DeskPalette.color(token, scheme: colorScheme))
+        GeometryReader { geometry in
+            ZStack {
+                LinearGradient(colors: [shade, shade.mix(with: .black, by: 0.35)], startPoint: .topTrailing, endPoint: .bottomLeading)
+                Rectangle().fill(.white.opacity(0.13)).frame(width: 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).description)
+                    .font(.system(size: geometry.size.width * 0.42, weight: .semibold, design: .serif))
+                    .foregroundStyle(.white.opacity(0.88))
+            }
+            .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, bottomLeadingRadius: 3, bottomTrailingRadius: 7, topTrailingRadius: 7))
+            .shadow(color: .black.opacity(0.12), radius: 2, y: 2)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+struct V2MacPersonBadge: View {
+    let name: String
+
+    var body: some View {
+        Circle()
+            .fill(V2MacStyle.blue.opacity(0.13))
+            .overlay {
+                Text(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1).description)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(V2MacStyle.blue)
+            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -31,6 +68,7 @@ struct V2MacDeskButton: ButtonStyle {
     var compact = false
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         let palette = V2MacDeskButtonPalette(kind: kind, scheme: colorScheme)
@@ -38,7 +76,7 @@ struct V2MacDeskButton: ButtonStyle {
             .font(V2DeskType.control(compact ? 11.5 : 12.5, weight: .medium))
             .foregroundStyle(palette.foreground)
             .padding(.horizontal, compact ? 11 : 15)
-            .frame(minHeight: compact ? 28 : 32)
+            .frame(minHeight: compact ? 28 : 39)
             .background(palette.background.opacity(configuration.isPressed ? 0.82 : 1))
             .overlay {
                 RoundedRectangle(cornerRadius: V2DeskMetric.smallCornerRadius, style: .continuous)
@@ -46,6 +84,7 @@ struct V2MacDeskButton: ButtonStyle {
             }
             .clipShape(RoundedRectangle(cornerRadius: V2DeskMetric.smallCornerRadius, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: V2DeskMetric.smallCornerRadius, style: .continuous))
+            .opacity(enabled ? 1 : 0.48)
     }
 }
 
@@ -55,12 +94,10 @@ private struct V2MacDeskButtonPalette {
     let border: Color
 
     init(kind: V2MacDeskButton.Kind, scheme: ColorScheme) {
-        let ink = V2DeskPalette.color(.ink, scheme: scheme)
-        let paper = V2DeskPalette.color(.manuscriptPaper, scheme: scheme)
         let danger = V2DeskPalette.color(.danger, scheme: scheme)
         switch kind {
         case .primary:
-            foreground = paper; background = ink; border = ink
+            foreground = .white; background = V2MacStyle.blue; border = V2MacStyle.blue
         case .secondary:
             foreground = V2DeskPalette.color(.secondaryInk, scheme: scheme)
             background = .clear; border = V2DeskPalette.color(.strongLine, scheme: scheme)
@@ -185,18 +222,6 @@ extension V2DeskTone {
         case .warning: V2DeskPalette.color(.warning, scheme: scheme)
         case .danger: V2DeskPalette.color(.danger, scheme: scheme)
         case .stale: V2DeskPalette.color(.disabledInk, scheme: scheme)
-        }
-    }
-}
-
-extension String {
-    var v2AgentLabel: String {
-        switch self {
-        case "reader": return "Reader · 前文阅读"
-        case "writer": return "写作"
-        case "checker": return "检查"
-        case "inspiration_creator": return "找方向"
-        default: return self
         }
     }
 }

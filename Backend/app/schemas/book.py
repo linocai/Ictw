@@ -27,10 +27,6 @@ class BookRead(ORMModel):
     content_revision: int = 1
     chapter_count: int = 0
     character_count: int = 0
-    # Count-only archive health lets chapter rails render book-level attention
-    # without fetching every chapter detail.
-    archive_pending_count: int = 0
-    archive_attention_count: int = 0
 
 
 class ProjectImportWarning(BaseModel):
@@ -48,6 +44,7 @@ class BookExportChapterRead(BaseModel):
     id: str
     index: int
     title: str
+    user_prompt: str
     draft_text: str
     status: str
 

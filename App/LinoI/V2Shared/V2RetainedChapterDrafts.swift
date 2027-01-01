@@ -182,3 +182,30 @@ private enum V2RetainedDraftClipboard {
         #endif
     }
 }
+
+
+extension ContentConflict {
+    var comparisonExplanation: String {
+        if serverChapterIsFinalized {
+            return "另一台设备已定稿。阅读页显示服务器定稿，本机修改保留在这里。提交本机版本会把章节改回草稿。"
+        }
+        return "本机基线版本 \(submittedRevision)，服务器当前版本 \(currentRevision)。请比较后决定。"
+    }
+}
+
+struct V31LocalDraftCopyButton: View {
+    let conflict: ContentConflict
+    @EnvironmentObject private var notices: NoticeBus
+
+    var body: some View {
+        if conflict.serverChapterIsFinalized, let body = conflict.chapterLocalDraftText, !body.isEmpty {
+            Button("复制本机正文", systemImage: "doc.on.doc") {
+                if V2RetainedDraftClipboard.write(body) {
+                    notices.publish("已复制本机正文，服务器定稿没有改变。")
+                } else {
+                    notices.publish("复制失败，本机修改仍保留。", critical: true)
+                }
+            }.buttonStyle(.bordered)
+        }
+    }
+}

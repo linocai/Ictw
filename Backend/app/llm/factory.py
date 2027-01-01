@@ -45,8 +45,11 @@ def resolve_model_binding(db: Session, agent_role: str, *, book_id: str | None =
             BookAgentModelBinding.book_id == book_id,
             BookAgentModelBinding.agent_role == agent_role,
         )).first()
-        if override is not None and override.llm_profile_id and db.get(LLMProfile, override.llm_profile_id) is not None:
-            return override, "book"
+        if override is not None:
+            if agent_role == "reader" and override.llm_profile_id is None:
+                return override, "book"
+            if override.llm_profile_id and db.get(LLMProfile, override.llm_profile_id) is not None:
+                return override, "book"
     return global_binding, "global"
 
 
@@ -59,11 +62,13 @@ def resolve_reader_binding(
     if binding.llm_profile_id is not None:
         return binding, db.get(LLMProfile, binding.llm_profile_id), source
 
-    # Only inherit the effective Writer's provider. Reader settings remain
-    # independent, and an unrelated profile must never receive book content.
+    # A Reader override may independently follow the book's Writer provider.
+    return binding, writer_profile(db, book_id=book_id), "book" if source == "book" else "default"
+
+
+def writer_profile(db: Session, *, book_id: str | None = None) -> LLMProfile | None:
     writer, _ = resolve_model_binding(db, "writer", book_id=book_id)
-    profile = db.get(LLMProfile, writer.llm_profile_id) if writer and writer.llm_profile_id else None
-    return binding, profile, "default"
+    return db.get(LLMProfile, writer.llm_profile_id) if writer and writer.llm_profile_id else None
 
 
 def reader_model_identity(db: Session, *, book_id: str) -> dict[str, object]:
@@ -97,9 +102,7 @@ def build_llm_client(db: Session, agent_role: str, *, book_id: str | None = None
     capabilities = resolve_capabilities(profile.model_name, profile.base_url)
     if agent_role == "reader" and not supports_reader_thinking(capabilities):
         raise LLMConfigurationError("reader_thinking_not_supported", agent_role)
-    # Extraction and synchronous inspiration generation are bounded work.  They
-    # must preserve their output/request window instead of spending it on
-    # provider thinking tokens.
+    # Synchronous inspiration generation needs a bounded output/request window.
     if requires_bounded_non_thinking(agent_role):
         if not capabilities.thinking_can_disable:
             raise LLMConfigurationError(f"{agent_role}_thinking_not_disableable", agent_role)
@@ -137,16 +140,8 @@ def get_reader_client(chapter_id: str, db: Session = Depends(get_db)):
     return _chapter_client(db, chapter_id, "reader")
 
 
-def get_memory_selector_client(chapter_id: str, db: Session = Depends(get_db)):
-    return _chapter_client(db, chapter_id, "memory_selector")
-
-
 def get_checker_client(chapter_id: str, db: Session = Depends(get_db)):
     return _chapter_client(db, chapter_id, "checker")
-
-
-def get_extractor_client(chapter_id: str, db: Session = Depends(get_db)):
-    return _chapter_client(db, chapter_id, "extractor")
 
 
 def get_inspiration_creator_client(chapter_id: str, db: Session = Depends(get_db)):

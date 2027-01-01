@@ -8,6 +8,7 @@ import pytest
 from app.llm.factory import get_checker_client, get_writer_client
 from app.persona_contract import BIBLE_FOCUS_PERSONAS, COMPACT_WRITER_PERSONA
 from scripts import compact_writer_personas as maintenance
+from test_v30_flow import _start_response
 
 
 @pytest.mark.parametrize("bible", [
@@ -36,11 +37,11 @@ def test_actual_write_keeps_free_bible_and_one_plot_contract(
     class Checker:
         def complete_json(self, **kwargs):
             calls["checker"].append(kwargs)
-            return {"verdict": "passed", "issues": [], "name_uses": []}
+            return {"verdict": "passed", "issues": []}
 
     client.app.dependency_overrides[get_writer_client] = Writer
     client.app.dependency_overrides[get_checker_client] = Checker
-    client.post(f"/api/v1/chapters/{chapter['id']}/write", headers=auth_headers).raise_for_status()
+    _start_response(client, auth_headers, chapter, "write").raise_for_status()
     assert wait_for_terminal(client, chapter['id'], auth_headers)["phase"] == "done"
     assert len(calls["writer"]) == len(calls["checker"]) == 1
     writer = calls["writer"][0]
@@ -53,14 +54,14 @@ def test_actual_write_keeps_free_bible_and_one_plot_contract(
     assert "不要求固定格式" in writer["system"]
     assert "沿当前情节横向充分展开" in writer["system"]
     assert "避免越界或重复推进" in writer["system"]
-    assert "姓名豁免只允许提及" in writer["system"]
-    assert "出场安排以 Bible 为准" not in writer["system"]
+    assert "姓名豁免" not in writer["system"]
+    assert "出场安排以 Bible 为准" in writer["system"]
     assert "# 最终执行契约" not in writer["user"]
-    assert "至少 4000 个去空白字符" in writer["user"]
-    assert f"标题：雨停\n\n{bible}\n\n# 输出要求" in writer["user"]
+    assert "不少于4000字" in writer["user"]
+    assert writer["user"].endswith(f"# 本章标题\n雨停\n\n# 本章 Bible（作者原文）\n{bible}")
     checker = calls["checker"][0]
-    assert "不得强求时间顺序" in checker["system"]
-    assert "不因Bible未采用提示格式或缺少栏目而补造要求" in checker["system"]
+    assert "尊重倒叙和插叙" in checker["system"]
+    assert "空 Bible 不补造要求" in checker["system"]
     assert bible in checker["user"]
     assert client.get(f"/api/v1/chapters/{chapter['id']}", headers=auth_headers).json()["user_prompt"] == bible
 

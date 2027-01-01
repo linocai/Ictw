@@ -4,13 +4,11 @@ import UIKit
 // MARK: - Clean-room iOS controls
 
 struct V2IOSPage: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
     func body(content: Content) -> some View {
         content
-            .font(V2DeskType.control(14))
-            .foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
-            .background(V2DeskPalette.color(.desk, scheme: colorScheme).ignoresSafeArea())
+            .foregroundStyle(.primary)
+            .tint(V2IOSColors.blue)
+            .background(V2IOSColors.surface.ignoresSafeArea())
     }
 }
 
@@ -50,18 +48,16 @@ struct V2IOSSectionLabel: View {
 struct V2IOSBackButton: View {
     let action: () -> Void
     var label = "返回"
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
-            Text("‹")
-                .font(.system(size: 28, weight: .regular))
-                .foregroundStyle(V2DeskPalette.color(.secondaryInk, scheme: colorScheme))
-                .frame(width: V2DeskMetric.mobileTapTarget, height: V2DeskMetric.mobileTapTarget)
+            Label(label, systemImage: "chevron.left")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(V2IOSColors.blue)
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }
 
@@ -147,4 +143,138 @@ enum V2IOSExportFiles {
 
 extension String {
     var v2IOSTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+enum V2IOSColors {
+    static let blue = Color(red: 0, green: 0.43, blue: 0.91)
+    static let surface = Color(uiColor: .systemBackground)
+    static let fill = Color(uiColor: .secondarySystemBackground)
+}
+
+struct V2IOSDeskButton: View {
+    enum Style { case primary, secondary, outline, danger }
+    let title: String
+    let symbol: String?
+    let style: Style
+    let minimumWidth: CGFloat?
+    let disabled: Bool
+    let action: () -> Void
+
+    init(_ title: String, symbol: String? = nil, style: Style = .secondary,
+         minimumWidth: CGFloat? = nil, disabled: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.style = style
+        self.minimumWidth = minimumWidth
+        self.disabled = disabled
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol) }
+                Text(title)
+            }
+            .font(.subheadline.weight(style == .primary ? .semibold : .medium))
+            .foregroundStyle(style == .primary || style == .danger ? Color.white : Color.primary)
+            .padding(.horizontal, 12)
+            .frame(minWidth: minimumWidth, minHeight: 44)
+            .background(background, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                if style == .outline {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary, lineWidth: 1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.42 : 1)
+    }
+
+    private var background: Color {
+        switch style {
+        case .primary: V2IOSColors.blue
+        case .secondary: V2IOSColors.fill
+        case .outline: .clear
+        case .danger: .red
+        }
+    }
+}
+
+extension View {
+    func v2IOSDock() -> some View {
+        padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(V2IOSColors.surface)
+            .overlay(alignment: .top) { Divider() }
+    }
+
+    func v2IOSDeskSheetTitle(_ title: String) -> some View {
+        modifier(V2IOSDeskSheetTitle(title: title))
+    }
+}
+
+private struct V2IOSDeskSheetTitle: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+
+    func body(content: Content) -> some View {
+        content
+            .v2IOSPage()
+            .v2IOSNoticeOverlay()
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", action: dismiss.callAsFunction)
+                }
+            }
+    }
+}
+
+struct V2IOSBookCover: View {
+    let id: String
+    let width: CGFloat
+
+    var body: some View {
+        let designs: [(Color, Color, String)] = [
+            (.init(red: 0.13, green: 0.31, blue: 0.47), .init(red: 0.33, green: 0.55, blue: 0.56), "water.waves"),
+            (.init(red: 0.30, green: 0.28, blue: 0.23), .init(red: 0.68, green: 0.49, blue: 0.33), "sun.horizon"),
+            (.init(red: 0.20, green: 0.30, blue: 0.30), .init(red: 0.46, green: 0.61, blue: 0.43), "mountain.2")
+        ]
+        let design = designs[Int(id.utf8.reduce(UInt(0)) { $0 &+ UInt($1) } % UInt(designs.count))]
+        RoundedRectangle(cornerRadius: width / 11)
+            .fill(.linearGradient(colors: [design.0, design.1], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .overlay {
+                Image(systemName: design.2)
+                    .font(.system(size: width * 0.36, weight: .thin))
+                    .foregroundStyle(.white.opacity(0.63))
+            }
+            .overlay(alignment: .leading) {
+                Rectangle().fill(.black.opacity(0.13)).frame(width: width * 0.075).padding(.leading, width * 0.065)
+            }
+            .frame(width: width, height: width * 1.31)
+            .clipShape(RoundedRectangle(cornerRadius: width / 11))
+            .accessibilityHidden(true)
+    }
+}
+
+struct V2IOSCharacterAvatar: View {
+    let character: Character
+    var diameter: CGFloat = 28
+
+    var body: some View {
+        let colors: [Color] = [.blue, .mint, .indigo, .orange, .teal]
+        let seed = character.id.utf8.reduce(UInt(0)) { $0 &+ UInt($1) }
+        let color = colors[Int(seed % UInt(colors.count))]
+        Circle().fill(color.opacity(0.15))
+            .overlay {
+                Text(String(character.name.v2IOSTrimmed.prefix(1)))
+                    .font(.system(size: diameter * 0.48, weight: .medium))
+                    .foregroundStyle(color)
+            }
+            .frame(width: diameter, height: diameter)
+            .accessibilityHidden(true)
+    }
 }

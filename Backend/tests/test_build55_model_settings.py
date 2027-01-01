@@ -8,7 +8,6 @@ import pytest
     ("glm-5", "writer", True, "max", 0.4, True),
     ("gemini-3.5-flash", "writer", None, "medium", None, True),
     ("custom-model", "writer", None, None, 0.6, None),
-    ("deepseek-flash", "extractor", False, None, 0.2, False),
     ("glm-5", "inspiration_creator", False, None, 0.2, False),
 ])
 def test_profile_capabilities_and_book_ui_payload_roundtrip(client, auth_headers, model, role, thinking, effort, temperature, effective):

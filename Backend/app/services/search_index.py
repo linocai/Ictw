@@ -1,103 +1,93 @@
-"""Safe, rebuildable search projection.
-
-Only values that are already public through the author-facing API enter this
-table.  In particular, Writer candidates, JobRun checker records and rejected
-evidence never pass through this module.
-"""
+"""Rebuildable projection of author-visible content. It excludes AI candidates and archives."""
 
 from __future__ import annotations
+
+import re
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.models import (
-    Book, Chapter, ChapterArchiveRevision,
-    Character, CharacterEvent, SearchDocument,
-)
-from app.services.archive_v2 import archive_health_summaries
+from app.models import Book, Chapter, Character, SearchDocument
+
+
+def _book_documents(book: Book) -> list[SearchDocument]:
+    return [
+        SearchDocument(
+            id=f"{field}:{book.id}", book_id=book.id, result_type="book",
+            field=field, title=book.title, body=body,
+        )
+        for field, body in (("book_title", book.title), ("worldview", book.world_setting))
+        if body.strip()
+    ]
+
+
+def _chapter_documents(chapter: Chapter) -> list[SearchDocument]:
+    return [
+        SearchDocument(
+            id=f"{field}:{chapter.id}", book_id=chapter.book_id, chapter_id=chapter.id,
+            result_type="chapter", field=field, title=chapter.title, body=body,
+        )
+        for field, body in (
+            ("chapter_title", chapter.title), ("bible", chapter.user_prompt),
+            ("body", chapter.draft_text), ("author_note", chapter.author_note),
+        )
+        if body.strip()
+    ]
+
+
+def _character_documents(character: Character) -> list[SearchDocument]:
+    body = "\n".join((character.name, character.role, character.fixed_profile))
+    if not body.strip():
+        return []
+    return [SearchDocument(
+        id=f"character:{character.id}", book_id=character.book_id, character_id=character.id,
+        result_type="character", field="character", title=character.name, body=body,
+    )]
+
+
+def index_book(db: Session, book: Book) -> None:
+    """Replace the book's own fields inside the caller's content transaction."""
+    db.flush()
+    db.execute(delete(SearchDocument).where(
+        SearchDocument.book_id == book.id, SearchDocument.result_type == "book",
+    ))
+    db.add_all(_book_documents(book))
+
+
+def index_chapter(db: Session, chapter: Chapter) -> None:
+    db.flush()
+    db.execute(delete(SearchDocument).where(SearchDocument.chapter_id == chapter.id))
+    db.add_all(_chapter_documents(chapter))
+
+
+def index_character(db: Session, character: Character) -> None:
+    db.flush()
+    db.execute(delete(SearchDocument).where(SearchDocument.character_id == character.id))
+    db.add_all(_character_documents(character))
 
 
 def rebuild_book_search_index(db: Session, book_id: str) -> None:
-    """Replace one book's projection inside the caller's transaction."""
-    # Session autoflush is disabled. Project the caller's changes, including
-    # deletions and any previous index rebuild in this same transaction.
+    """Project an imported book, including all of its content, in one transaction."""
     db.flush()
     book = db.get(Book, book_id)
     db.execute(delete(SearchDocument).where(SearchDocument.book_id == book_id))
     if book is None:
         return
-
-    db.add(SearchDocument(
-        id=f"book:{book.id}", book_id=book.id, result_type="book",
-        title=book.title, body=book.world_setting,
-    ))
-    chapters = db.scalars(select(Chapter).where(Chapter.book_id == book_id)).all()
-    for chapter in chapters:
-        db.add(SearchDocument(
-            id=f"chapter:{chapter.id}", book_id=book_id, chapter_id=chapter.id,
-            result_type="chapter", title=chapter.title,
-            body="\n".join((chapter.user_prompt, chapter.author_note, chapter.draft_text)),
-        ))
-    characters = db.scalars(select(Character).where(Character.book_id == book_id)).all()
-    for character in characters:
-        db.add(SearchDocument(
-            id=f"character:{character.id}", book_id=book_id, character_id=character.id,
-            result_type="character", title=character.name,
-            body="\n".join((character.role, character.fixed_profile)),
-        ))
-    health = archive_health_summaries(db, list(chapters))
-    legacy_chapter_ids = {
-        chapter.id for chapter in chapters if health[chapter.id]["archive_schema"] == "legacy"
-    }
-    active_revision_ids = {
-        chapter.active_archive_revision_id
-        for chapter in chapters if health[chapter.id]["archive_schema"] == "v2"
-    }
-    legacy_events = db.execute(
-        select(CharacterEvent, Character.name)
-        .join(Character, CharacterEvent.character_id == Character.id)
-        .where(CharacterEvent.book_id == book_id)
-    ).all()
-    for event, character_name in legacy_events:
-        if event.chapter_id not in legacy_chapter_ids:
-            continue
-        db.add(SearchDocument(
-            id=f"character-event:{event.id}", book_id=book_id,
-            chapter_id=event.chapter_id, character_id=event.character_id,
-            result_type="character", title=character_name or "人物记录",
-            body=event.event_text,
-        ))
-    active_revisions = db.scalars(
-        select(ChapterArchiveRevision)
-        .where(ChapterArchiveRevision.id.in_(active_revision_ids))
-    ).all()
-    for archive in active_revisions:
-        db.add(SearchDocument(
-            id=f"archive-summary:{archive.id}", book_id=book_id, chapter_id=archive.chapter_id,
-            result_type="archive", title="归档摘要", body=archive.summary,
-        ))
-        for fact in archive.facts:
-            db.add(SearchDocument(
-                id=f"archive-fact:{fact.id}", book_id=book_id, chapter_id=archive.chapter_id,
-                result_type="archive", title=fact.fact_type, body=fact.fact_text,
-            ))
-
-
-def rebuild_all_search_indexes(db: Session) -> None:
-    for book_id in db.scalars(select(Book.id)).all():
-        rebuild_book_search_index(db, book_id)
+    db.add_all(_book_documents(book))
+    for chapter in db.scalars(select(Chapter).where(Chapter.book_id == book_id)):
+        db.add_all(_chapter_documents(chapter))
+    for character in db.scalars(select(Character).where(Character.book_id == book_id)):
+        db.add_all(_character_documents(character))
 
 
 def snippet_for_query(value: str, query: str, *, limit: int = 220) -> str:
-    """Return a bounded, stable context without leaking the full source."""
-    text = (value or "").strip()
+    """Return a bounded context positioned around the match in the indexed field."""
+    text = value.strip()
     if len(text) <= limit:
         return text
-    index = text.casefold().find(query.casefold())
-    if index < 0:
+    match = re.search(re.escape(query), text, flags=re.IGNORECASE)
+    if match is None:
         return text[:limit].rstrip() + "…"
-    start = max(0, index - limit // 3)
-    end = min(len(text), start + limit)
-    prefix = "…" if start else ""
-    suffix = "…" if end < len(text) else ""
-    return prefix + text[start:end].strip() + suffix
+    start = max(0, match.start() - min(limit // 3, max(0, limit - len(match.group()))))
+    end = min(start + limit, len(text))
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")

@@ -77,7 +77,7 @@ def test_deepseek_flash_can_be_selected_and_sends_role_thinking_policy(
         assert response.status_code == 200, response.text
         binding = response.json()
 
-    bounded = agent_role in {"extractor", "inspiration_creator"}
+    bounded = agent_role == "inspiration_creator"
     assert binding["llm_profile_id"] == profile_id
     assert binding["effective_thinking_enabled"] is (not bounded)
     assert binding["effective_reasoning_effort"] == ("max" if agent_role == "reader" else None)
@@ -122,9 +122,9 @@ def test_llm_configuration_errors_have_fixed_safe_codes(tmp_path, agent_role, pr
     assert "missing-profile" not in caught.value.message
 
 
-@pytest.mark.parametrize("agent_role", ["extractor", "inspiration_creator"])
-def test_bounded_agent_incompatible_capability_is_safe_configuration_error(tmp_path, agent_role) -> None:
-    engine = make_engine(f"sqlite:///{tmp_path / 'extractor-config-error.db'}")
+def test_bounded_agent_incompatible_capability_is_safe_configuration_error(tmp_path) -> None:
+    agent_role = "inspiration_creator"
+    engine = make_engine(f"sqlite:///{tmp_path / 'inspiration-config-error.db'}")
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         profile = LLMProfile(
@@ -198,9 +198,9 @@ def test_unknown_model_rejects_non_null_thinking_configuration(tmp_path) -> None
         assert exc.value.status_code == 422
 
 
-@pytest.mark.parametrize("agent_role", ["extractor", "inspiration_creator"])
-def test_bounded_agent_binding_reports_and_persists_forced_thinking_off(tmp_path, agent_role) -> None:
-    engine = make_engine(f"sqlite:///{tmp_path / 'extractor-policy.db'}")
+def test_bounded_agent_binding_reports_and_persists_forced_thinking_off(tmp_path) -> None:
+    agent_role = "inspiration_creator"
+    engine = make_engine(f"sqlite:///{tmp_path / 'inspiration-policy.db'}")
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         profile = LLMProfile(
@@ -345,7 +345,7 @@ def test_v1_6_migration_preserves_notes_custom_persona_and_child_rows(tmp_path, 
         connection.commit()
     finally:
         connection.close()
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261002_0016")
     engine = make_engine(database_url)
     with engine.connect() as migrated:
         author_note = migrated.execute(text("SELECT author_note FROM chapters WHERE id='c'"))

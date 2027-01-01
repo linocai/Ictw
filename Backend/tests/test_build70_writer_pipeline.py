@@ -18,8 +18,9 @@ from app.llm.factory import get_checker_client, get_writer_client
 from app.llm.openai_compatible import OpenAICompatibleClient
 from app.models import Chapter, ChapterDraftCandidate, JobRun
 from app.services.write_jobs import WriteJob, write_registry
-from app.services.write_ownership import InvalidatedWriterJob, cancel_local_writer_jobs, invalidate_writer_inputs
+from app.services.write_ownership import cancel_local_writer_jobs, invalidate_writer_inputs
 from conftest import FakeChecker, FakeWriter
+from test_v30_flow import _start_response
 
 
 HALF_SENTENCE = "雨" * 4211 + "她正要"
@@ -71,7 +72,7 @@ def test_stream_accepts_only_real_completion_proofs(monkeypatch, finish, done):
     _install_streams(monkeypatch, [lambda: _stream_lines(finish=finish, done=done)])
     llm = _llm()
     assert "".join(llm.complete_stream(system="合成", user="输入")) == COMPLETE_DRAFT
-    assert llm.last_finish_reason == finish  # DONE never invents a stop reason.
+    assert llm.last_stream_completed and llm.last_finish_reason == finish  # DONE never invents a stop reason.
     assert llm.last_usage["total_tokens"] == 17
 
 
@@ -82,6 +83,7 @@ def test_stream_unmarked_eof_has_no_invented_finish_reason(monkeypatch):
         list(llm.complete_stream(system="合成", user="输入"))
     assert caught.value.code == "llm_output_truncated" and caught.value.retryable
     assert llm.last_finish_reason is None and caught.value.finish_reason is None
+    assert not llm.last_stream_completed
 
 
 @pytest.mark.parametrize("tail_stop", [False, True])
@@ -97,6 +99,7 @@ def test_length_cannot_be_washed_by_stop_or_done(monkeypatch, tail_stop):
     llm = _llm()
     assert "".join(llm.complete_stream(system="合成", user="输入")) == HALF_SENTENCE
     assert llm.last_finish_reason == "length" and llm.last_usage["total_tokens"] == 19
+    assert not llm.last_stream_completed
 
 
 @pytest.mark.parametrize("finish,code", [("content_filter", "llm_content_blocked"),
@@ -257,7 +260,7 @@ def test_actual_sse_writer_shares_exact_two_attempt_budget(
     llm, checker = _llm(), CountingChecker()
     client.app.dependency_overrides[get_writer_client] = lambda: llm
     client.app.dependency_overrides[get_checker_client] = lambda: checker
-    start = client.post(f"/api/v1/chapters/{chapter['id']}/write", headers=auth_headers)
+    start = _start_response(client, auth_headers, chapter, "write")
     start.raise_for_status()
     status = wait_for_terminal(client, chapter["id"], auth_headers)
     job = write_registry.get(chapter["id"])
@@ -275,6 +278,9 @@ def test_actual_sse_writer_shares_exact_two_attempt_budget(
             assert run.error_context["finish_reason"] == "other"
         candidates = db.scalars(select(ChapterDraftCandidate).where(ChapterDraftCandidate.job_id == run.id)).all()
         assert sum(item.is_current for item in candidates) == (1 if expected == "done" else 0)
+        if first == "done":
+            assert llm.last_stream_completed and llm.last_finish_reason is None
+            assert candidates[0].finish_reason is None
         if expected == "done" and first == "eof":
             assert [(item.attempt, item.draft_text) for item in candidates] == [(2, COMPLETE_DRAFT)]
 
@@ -292,9 +298,10 @@ def test_cancelled_sse_eof_does_not_rewrite_or_check(client, auth_headers, monke
     checker = CountingChecker()
     client.app.dependency_overrides[get_writer_client] = _llm
     client.app.dependency_overrides[get_checker_client] = lambda: checker
-    client.post(f"/api/v1/chapters/{chapter['id']}/write", headers=auth_headers).raise_for_status()
+    started = _start_response(client, auth_headers, chapter, "write").raise_for_status().json()
     assert entered.wait(5)
-    result = client.post(f"/api/v1/chapters/{chapter['id']}/write/cancel", headers=auth_headers)
+    result = client.post(f"/api/v1/chapters/{chapter['id']}/write/cancel", headers=auth_headers,
+                         json={"job_id": started["job_id"]})
     result.raise_for_status()
     job = write_registry.get(chapter["id"])
     job.thread.join(5)
@@ -331,7 +338,7 @@ def test_actual_input_edit_postcommit_cancels_only_frozen_writer(
     frozen = []
     if has_old_writer:
         client.app.dependency_overrides[get_writer_client] = lambda: old_llm
-        client.post(f"/api/v1/chapters/{cid}/write", headers=auth_headers).raise_for_status()
+        _start_response(client, auth_headers, chapter, "write").raise_for_status()
         assert old_llm.entered.wait(5)
         old = write_registry.get(cid)
 
@@ -341,12 +348,8 @@ def test_actual_input_edit_postcommit_cancels_only_frozen_writer(
         assert release.wait(8)
         cancel_local_writer_jobs(proofs)
 
-    def blocked_chapter_cancel(chapter_id, job_ids):
-        blocked_cancel([InvalidatedWriterJob(chapter_id, job_id) for job_id in job_ids])
-
     module = books_routes if route == "book" else characters_routes if route in {"character", "delete-character"} else chapters_routes
-    monkeypatch.setattr(module, "_cancel_local_job_ids" if module is chapters_routes else "cancel_local_writer_jobs",
-                        blocked_chapter_cancel if module is chapters_routes else blocked_cancel)
+    monkeypatch.setattr(module, "cancel_local_writer_jobs", blocked_cancel)
 
     def mutate():
         if route == "book":
@@ -372,8 +375,8 @@ def test_actual_input_edit_postcommit_cancels_only_frozen_writer(
                         assert db.get(JobRun, old.job_id).phase == "cancelled"
                     committed_generation = db.get(Chapter, cid).write_generation
                 client.app.dependency_overrides[get_writer_client] = lambda: new_llm
-                started = client.post(f"/api/v1/chapters/{cid}/write", headers=auth_headers,
-                                      json={"replace_draft": True})
+                current = client.get(f"/api/v1/chapters/{cid}", headers=auth_headers).raise_for_status().json()
+                started = _start_response(client, auth_headers, current, "write", {"replace_draft": True})
                 started.raise_for_status()
                 assert new_llm.entered.wait(5)
                 new = write_registry.get(cid)
@@ -401,12 +404,12 @@ def test_actual_input_edit_postcommit_cancels_only_frozen_writer(
                 job.thread.join(5)
 
 
-@pytest.mark.parametrize("kind", ["check", "extract"])
-def test_input_invalidation_does_not_mark_or_cancel_other_task_kinds(client, auth_headers, kind):
+@pytest.mark.parametrize(("kind", "phase"), [("check", "checking"), ("reader", "selecting_memory")])
+def test_input_invalidation_cancels_exact_chapter_task(client, auth_headers, kind, phase):
     _, _, chapter = _manuscript(client, auth_headers)
     with db_module.SessionLocal() as db:
         row = db.get(Chapter, chapter["id"])
-        run = JobRun(chapter_id=row.id, kind=kind, phase="checking" if kind == "check" else "extracting")
+        run = JobRun(chapter_id=row.id, kind=kind, phase=phase)
         db.add(run)
         db.commit()
         job = WriteJob(row.id, job_id=run.id, kind=kind)
@@ -414,10 +417,10 @@ def test_input_invalidation_does_not_mark_or_cancel_other_task_kinds(client, aut
         proofs = invalidate_writer_inputs(db, [row])
         db.commit()
         cancel_local_writer_jobs(proofs)
-        assert proofs == [] and not job.cancel_event.is_set()
+        assert [(proof.chapter_id, proof.job_id) for proof in proofs] == [(chapter["id"], run.id)]
+        assert job.cancel_event.is_set()
         db.refresh(run)
-        assert run.phase == ("checking" if kind == "check" else "extracting")
-        job.mark_terminal("done")
+        assert run.phase == "cancelled"
 
 
 @pytest.mark.parametrize("late_registration", [False, True])
@@ -431,9 +434,9 @@ def test_committed_writer_deferred_registration_respects_exact_invalidation(
     client.app.dependency_overrides[get_writer_client] = lambda: llm
     delayed = []
     original_launch = write_registry.launch
-    monkeypatch.setattr(write_registry, "launch", lambda job, sf: delayed.append((job, sf)))
-    client.post(f"/api/v1/chapters/{chapter['id']}/write", headers=auth_headers).raise_for_status()
-    job, session_factory = delayed[0]
+    monkeypatch.setattr(write_registry, "launch", lambda job, sf, *, target: delayed.append((job, sf, target)))
+    _start_response(client, auth_headers, chapter, "write").raise_for_status()
+    job, session_factory, target = delayed[0]
     if late_registration:
         write_registry.clear()  # Its durable row exists before this process registers it.
     if inputs_changed:
@@ -441,7 +444,7 @@ def test_committed_writer_deferred_registration_respects_exact_invalidation(
                      json={"world_setting": "新虚构世界"}).raise_for_status()
     if late_registration:
         write_registry.reserve(job)
-    original_launch(job, session_factory)
+    original_launch(job, session_factory, target=target)
     job.thread.join(5)
     assert not job.thread.is_alive() and llm.calls == (0 if inputs_changed else 1)
     current = client.get(f"/api/v1/chapters/{chapter['id']}", headers=auth_headers).json()
@@ -455,13 +458,13 @@ def test_frozen_writer_is_cancelled_when_no_replacement_is_started(client, auth_
     book, _, chapter = _manuscript(client, auth_headers)
     llm = BlockedWriter("旧" * 4000)
     client.app.dependency_overrides[get_writer_client] = lambda: llm
-    client.post(f"/api/v1/chapters/{chapter['id']}/write", headers=auth_headers).raise_for_status()
+    _start_response(client, auth_headers, chapter, "write").raise_for_status()
     assert llm.entered.wait(5)
     job = write_registry.get(chapter["id"])
     try:
         client.patch(f"/api/v1/books/{book['id']}", headers=auth_headers,
                      json={"world_setting": "新虚构世界"}).raise_for_status()
-        assert job.cancel_event.is_set() and job.discard_on_cancel
+        assert job.cancel_event.is_set()
     finally:
         llm.release.set()
         job.thread.join(5)

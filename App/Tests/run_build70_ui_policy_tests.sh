@@ -52,6 +52,9 @@ for marker, source, view, name in [
     ('IOS_PERSON_SAVE', ios, 'V2IOSCharacterDetailView', 'saveAndDismiss'),
 ]:
     template = template.replace('// BUILD70:' + marker, method(source, view, name))
+begin = ios.index('let link = ChapterLink(characterId: created.id)')
+join = ios[begin:ios.index('\n            }',begin)]
+template = template.replace('// BUILD70:JOIN',join)
 assert '// BUILD70:' not in template
 output.write_text(template)
 

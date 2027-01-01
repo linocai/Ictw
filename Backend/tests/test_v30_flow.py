@@ -5,7 +5,7 @@ from threading import Event
 
 import app.db as database
 from app.llm.base import LLMError
-from app.llm.factory import LLMConfigurationError, get_checker_client, get_extractor_client, get_reader_client, get_writer_client
+from app.llm.factory import LLMConfigurationError, get_checker_client, get_reader_client, get_writer_client
 from app.main import recover_interrupted_chapters
 from app.models import Chapter, JobRun
 from app.services.write_jobs import write_registry
@@ -114,7 +114,7 @@ def _override(client, *, reader=None, writer=None, checker=None):
 
     for dependency, model in (
         (get_reader_client, reader), (get_writer_client, writer),
-        (get_checker_client, checker), (get_extractor_client, None),
+        (get_checker_client, checker),
     ):
         client.app.dependency_overrides[dependency] = (lambda model=model: model) if model else forbidden
 
@@ -140,7 +140,7 @@ def test_reader_writer_and_advisory_check_publish_one_current_draft(client, auth
         assert checking["chapter"]["draft_text"] == NEW_DRAFT
         assert checking["chapter"]["content_revision"] > chapter["content_revision"]
         assert _get(client, auth_headers, chapter)["draft_text"] == NEW_DRAFT
-        assert checking["memory_context"] is None and checking["checker_result"] is None
+        assert "memory_context" not in checking and checking["checker_result"] is None
         assert _get(client, auth_headers, chapter, "/v3/background") == {"text": BACKGROUND, "stale": False}
         assert len(reader.messages) == 1 and writer.messages[0] == writer.messages[1]
         message = reader.messages[0]
@@ -226,7 +226,7 @@ def test_reader_cache_refresh_staleness_and_private_capacity_error(client, auth_
     ready = wait_for_terminal(client, chapter["id"], auth_headers)
     assert ready["kind"] == "reader" and ready["phase"] == "done"
     assert ready["chapter"]["content_revision"] == revision
-    assert ready["memory_context"] is None
+    assert "memory_context" not in ready
     assert _get(client, auth_headers, chapter, "/v3/background")["text"] == BACKGROUND
 
     # Advance the source manuscript through normal routes, then accept the new original.
@@ -318,3 +318,61 @@ def test_interrupted_checker_recovery_never_restores_old_prose(client, auth_head
         thread.join(timeout=10)
     with database.SessionLocal() as db:
         assert db.get(JobRun, job["job_id"]).error_code == "interrupted"
+
+
+def test_duplicate_start_and_late_cancel_cannot_take_the_replacement(client, auth_headers, wait_for_terminal):
+    chapter, _ = _chapter(client, auth_headers)
+    old_text, entered, release = _block("先前模型的正文。" * 800)
+    new_text, new_entered, new_release = _block(NEW_DRAFT)
+    writer = Writer(old_text, new_text)
+    checker = Checker()
+    _override(client, writer=writer, checker=checker)
+    first = _start(client, auth_headers, chapter, "write")
+    old_job = write_registry.get(chapter["id"])
+    try:
+        assert entered.wait(10)
+        latest = _get(client, auth_headers, chapter)
+        duplicate = _start_response(client, auth_headers, latest, "write")
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["code"] == "write_running"
+        assert _get(client, auth_headers, chapter, "/job")["job_id"] == first["job_id"]
+
+        replacement = _start(client, auth_headers, latest, "write", {"replace_draft": True})
+        assert new_entered.wait(10)
+        stale_cancel = client.post(_path(chapter, "/write/cancel"), headers=auth_headers, json={"job_id": first["job_id"]})
+        assert stale_cancel.raise_for_status().json()["draft_text"] == chapter["draft_text"]
+        assert _get(client, auth_headers, chapter, "/job")["job_id"] == replacement["job_id"]
+        assert not write_registry.get(chapter["id"]).cancel_event.is_set()
+        release.set()
+        old_job.thread.join(10)
+        assert not old_job.thread.is_alive()
+        new_release.set()
+        done = wait_for_terminal(client, chapter["id"], auth_headers)
+        assert done["phase"] == "done" and done["job_id"] == replacement["job_id"]
+        assert done["chapter"]["draft_text"] == NEW_DRAFT
+        assert len(checker.messages) == 1
+    finally:
+        release.set()
+        new_release.set()
+
+
+def test_prior_reopen_during_writer_prevents_late_promotion(client, auth_headers, wait_for_terminal):
+    chapter, prior = _chapter(client, auth_headers, prior_text="这是此前唯一的定稿。")
+    output, entered, release = _block(NEW_DRAFT)
+    reader, writer, checker = Reader(), Writer(output), Checker()
+    _override(client, reader=reader, writer=writer, checker=checker)
+    _start(client, auth_headers, chapter, "write")
+    try:
+        assert entered.wait(10)
+        current_prior = _get(client, auth_headers, prior)
+        newer = client.post(
+            _path(prior, "/reopen"),
+            headers={**auth_headers, "If-Match": str(current_prior["content_revision"])},
+        ).raise_for_status().json()
+        assert newer["status"] == "draft_ready" and newer["draft_text"] == current_prior["draft_text"]
+    finally:
+        release.set()
+    failed = wait_for_terminal(client, chapter["id"], auth_headers)
+    assert failed["phase"] == "failed" and failed["error_code"] == "production_input_changed"
+    assert failed["chapter"]["draft_text"] == chapter["draft_text"]
+    assert not checker.messages

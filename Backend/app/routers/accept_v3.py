@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,64 +9,30 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import Chapter, JobRun
 from app.models.entities import utc_now, uuid_str
-from app.routers.chapter_archives import _ACCEPT_BLOCKING_VIOLATIONS, _violation_summary
 from app.routers.chapter_operations import _begin_short_write_cas
-from app.routers.chapter_responses import _chapter_read, _current_candidate
+from app.routers.chapter_responses import _chapter_read, _visible_checker_result
 from app.schemas.chapter import CheckerAcceptRequest, WriteJobStatus
-from app.services.archive_v2 import invalidate_archive_if_input_changed, invalidate_downstream_archives
-from app.services.character_state_projection import rebuild_book_projection
 from app.services.content_revisions import bump_content_revision, require_matching_revision
 from app.services.context import draft_fingerprint, draft_violations
-from app.services.production_context import PRODUCTION_INPUT_V4, is_frozen_input_current
-from app.services.search_index import rebuild_book_search_index
-from app.services.write_jobs import TERMINAL_PHASES, WriteJob, WriteJobConflict, write_registry
+from app.services.search_index import index_chapter
+from app.services.write_jobs import TERMINAL_PHASES, VISIBLE_DRAFT_PROTOCOL, WriteJob, WriteJobConflict, write_registry
 
 
 router = APIRouter()
 
 
-def _current_review(db: Session, chapter: Chapter) -> dict | None:
-    candidate = _current_candidate(db, chapter)
-    if candidate is None or candidate.draft_text != chapter.draft_text:
-        return None
-    snapshot = candidate.checker_input_snapshot
-    result = candidate.checker_result
-    if not isinstance(snapshot, dict) or not isinstance(result, dict):
-        return None
-    draft = snapshot.get("draft")
-    fingerprint = snapshot.get("input_fingerprint")
-    verdict = result.get("verdict")
-    issues = result.get("issues")
-    if (
-        snapshot.get("protocol_version") != PRODUCTION_INPUT_V4
-        or not isinstance(draft, dict) or draft.get("source") != "chapter"
-        or draft.get("sha256") != hashlib.sha256(chapter.draft_text.encode()).hexdigest()
-        or not fingerprint or candidate.checker_input_fingerprint != fingerprint
-        or not candidate.draft_fingerprint or result.get("draft_fingerprint") != candidate.draft_fingerprint
-        or result.get("input_fingerprint") != fingerprint
-        or not candidate.latest_checker_attempt_id or result.get("check_attempt_id") != candidate.latest_checker_attempt_id
-        or result.get("status") == "unavailable"
-        or verdict not in ("passed", "suspect", "violation")
-        or not isinstance(issues, list)
-    ):
-        return None
-    if (verdict == "passed" and issues) or (verdict != "passed" and not issues):
-        return None
-    return result if is_frozen_input_current(db, chapter, snapshot) else None
-
-
 def _check_acceptance(db: Session, chapter: Chapter, payload: CheckerAcceptRequest) -> dict | None:
-    violations = draft_violations(db, chapter, chapter.draft_text, "manual_edit")
-    blocking = [item for item in violations if item["code"] in _ACCEPT_BLOCKING_VIOLATIONS]
+    violations = draft_violations(chapter.draft_text, "manual_edit")
+    blocking = [item for item in violations if item["code"] == "empty_body"]
     if blocking:
         raise HTTPException(status_code=409, detail={
             "code": "accept_preflight_failed",
-            "message": f"正文未通过确定性校验，未接受：{_violation_summary(blocking)}",
+            "message": "正文为空，请先填写正文",
             "violations": blocking,
         })
 
-    review = _current_review(db, chapter)
-    passed = review is not None and review["verdict"] == "passed"
+    review = _visible_checker_result(db, chapter)
+    passed = review is not None and review.get("verdict") == "passed"
     if not passed and not payload.override_checker:
         raise HTTPException(status_code=409, detail={
             "code": "checker_override_required",
@@ -105,22 +69,10 @@ def _finalize(db: Session, chapter_id: str, job_id: str, payload: CheckerAcceptR
         raise HTTPException(status_code=409, detail={"code": "write_running", "message": "当前任务正在进行"})
 
     audit = _check_acceptance(db, chapter, payload)
-    had_archive = bool(chapter.active_archive_revision_id or chapter.legacy_archive_eligible)
-    if had_archive:
-        invalidate_archive_if_input_changed(db, chapter, force=True)
-    chapter.archive_status = "direct"
-    chapter.archive_input_fingerprint = None
     chapter.status = "finalized"
     chapter.write_generation += 1
     bump_content_revision(chapter)
-    if had_archive:
-        db.flush()
-        for downstream_id in invalidate_downstream_archives(db, chapter.book_id, after_index=chapter.index):
-            downstream = db.get(Chapter, downstream_id)
-            if downstream is not None:
-                bump_content_revision(downstream)
-        rebuild_book_projection(db, chapter.book_id)
-        rebuild_book_search_index(db, chapter.book_id)
+    index_chapter(db, chapter)
 
     now = utc_now()
     chapter.updated_at = now
@@ -128,6 +80,7 @@ def _finalize(db: Session, chapter_id: str, job_id: str, payload: CheckerAcceptR
         id=job_id, chapter_id=chapter.id, kind="accept", phase="done",
         checker_result=audit, draft_fingerprint=draft_fingerprint(chapter, chapter.draft_text),
         chapter_write_generation=chapter.write_generation, finished_at=now,
+        model_binding_snapshot={"protocol_version": VISIBLE_DRAFT_PROTOCOL},
     ))
     result = WriteJobStatus(
         chapter_id=chapter.id, job_id=job_id, outcome_current=True, kind="accept", phase="done",

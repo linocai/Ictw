@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum ExportSelection: Equatable, Sendable {
-    case project
+    case project, settings
     case prose(scope: ExportScope, currentChapterID: String?, includeWorldview: Bool, includeCharacters: Bool)
 
     static var allProse: Self { .prose(scope: .all, currentChapterID: nil, includeWorldview: true, includeCharacters: true) }
@@ -157,6 +157,7 @@ final class BookshelfStore: ObservableObject {
         let includesCharacters: Bool
         let project: Bool
         switch selection {
+        case .settings: scope = .all; currentID = nil; includesWorld = true; includesCharacters = true; project = false
         case .project: scope = .all; currentID = nil; includesWorld = true; includesCharacters = true; project = true
         case let .prose(value, chapterID, world, characters):
             scope = value; currentID = chapterID; includesWorld = world; includesCharacters = characters; project = false
@@ -164,6 +165,7 @@ final class BookshelfStore: ObservableObject {
         if scope == .current, currentID == nil { throw ExportPreparationError(message: "尚未选择本章，请先打开需要导出的章节。") }
         func ownsChapter(_ id: String) -> Bool { summaryByID[id] != nil || sync.cache.chapter(id: id)?.bookId == bookID }
         func includesChapter(_ id: String) -> Bool {
+            if selection == .settings { return false }
             if scope == .current { return id == currentID }
             if scope == .all { return true }
             return (summaryByID[id]?.status ?? sync.cache.chapter(id: id)?.status) == "finalized"
@@ -177,7 +179,7 @@ final class BookshelfStore: ObservableObject {
             return "章节 \(id)"
         }
         let drafts: [LocalChapterDraft]
-        do { drafts = try draftCache.allDrafts() }
+        do { drafts = selection == .settings ? [] : try draftCache.allDrafts() }
         catch { throw ExportPreparationError(message: "本机草稿缓存无法完整读取，暂不能确认完整导出。请先检查本机草稿保存提示后重试。") }
         var relevantDrafts: [LocalChapterDraft] = []
         for draft in drafts {
@@ -203,7 +205,7 @@ final class BookshelfStore: ObservableObject {
             let matches = remote.map { value in
                 draft.title == value.title && draft.userPrompt == value.userPrompt && draft.authorNote == value.authorNote
                     && draft.targetWordCount == value.targetWordCount && draft.draftText == value.draftText
-                    && draft.characterLinks == value.characterLinks && draft.exemptedCharacterNames == value.exemptedCharacterNames
+                    && draft.characterLinks == value.characterLinks
             } ?? false
             if !matches {
                 let deleted = sync.cache.isDeleted(kind: .chapter, id: draft.chapterId)
@@ -239,6 +241,7 @@ final class BookshelfStore: ObservableObject {
             switch identity.kind {
             case .book: return identity.id == bookID // The title is part of every exported file.
             case .chapter:
+                if selection == .settings { return false }
                 if scope == .current, identity.id != currentID { return false }
                 let resolvedOwner = owner ?? sync.cache.chapter(id: identity.id)?.bookId ?? draftOwners[identity.id]
                     ?? (summaryByID[identity.id] != nil ? bookID : nil)
@@ -420,17 +423,40 @@ final class WorkspaceStore: ObservableObject {
         listRequestID = requestID
         isLoading = true
         defer { if listRequestID == requestID { isLoading = false } }
+        let api = session.api
+        func ownsListRequest() -> Bool {
+            ownsBook(bookId, context: context, sessionContext: sessionContext)
+                && listRequestID == requestID && !Task.isCancelled
+        }
         do {
-            await sync.flush(using: session.api)
-            guard ownsBook(bookId, context: context, sessionContext: sessionContext),
-                  listRequestID == requestID, !Task.isCancelled else { return }
+            await sync.flush(using: api)
+            guard ownsListRequest() else { return }
+            let previous = sync.cache.chapters(bookID: bookId)
             let readID = sync.cache.beginListRead(.chapters(bookId))
-            let values: [ChapterSummary] = try await session.api.request("/books/\(bookId)/chapters")
-            sync.cache.saveChapters(values, bookID: bookId, ifCurrent: readID)
+            let values: [ChapterSummary] = try await api.request("/books/\(bookId)/chapters")
+            guard values.allSatisfy({ $0.bookId == bookId }) else { return }
+            let accepted = sync.cache.saveChapters(values, bookID: bookId, ifCurrent: readID)
             sync.markOnline()
-            guard ownsBook(bookId, context: context, sessionContext: sessionContext),
-                  listRequestID == requestID, !Task.isCancelled else { return }
+            guard ownsListRequest() else { return }
             chapters = sync.cache.chapters(bookID: bookId)
+            guard accepted else { return }
+            let listedIDs = Set(values.map(\.id))
+            for draft in sync.unlistedChapterDrafts(excluding: listedIDs) {
+                let knownChapter = sync.cache.chapter(id: draft.chapterId)
+                let formerRow = previous.first { $0.id == draft.chapterId }
+                let owner = draft.bookID ?? knownChapter?.bookId ?? formerRow?.bookId
+                guard owner == bookId, ownsListRequest() else { continue }
+                do {
+                    let _: Chapter = try await api.request("/chapters/\(draft.chapterId)")
+                } catch APIError.sopFailure(let failure) where failure.statusCode == 404 && failure.message == "chapter not found" {
+                    guard ownsListRequest() else { return }
+                    sync.retainMissingChapterDraft(chapterID: draft.chapterId, bookID: bookId,
+                                                   bookTitle: session.currentBook?.title,
+                                                   index: draft.chapterIndex ?? knownChapter?.index ?? formerRow?.index)
+                } catch {
+                    // A failed or inconclusive detail read leaves the draft as it was.
+                }
+            }
         } catch {
             if case APIError.transport = error { sync.markOffline() }
             session.notices.publish(error)
@@ -444,22 +470,24 @@ final class WorkspaceStore: ObservableObject {
         guard let book = session.currentBook else { return nil }
         let context = contextID
         let sessionContext = session.bookContextID
+        let navigation = chapterNavigationID
         do {
             let payload = ChapterCreatePayload(title: "新章节", user_prompt: "")
             let chapter: Chapter = try await session.api.request("/books/\(book.id)/chapters", method: "POST", body: payload)
+            guard chapter.bookId == book.id else { throw APIError.http(409, "返回的章节不属于当前书籍。") }
             sync.cache.saveChapter(chapter)
             cacheSummary(summary(for: chapter))
-            let readID = sync.cache.beginListRead(.chapters(book.id))
-            let values: [ChapterSummary] = try await session.api.request("/books/\(book.id)/chapters")
-            sync.cache.saveChapters(values, bookID: book.id, ifCurrent: readID)
             sync.markOnline()
-            guard ownsBook(book.id, context: context, sessionContext: sessionContext), !Task.isCancelled else { return nil }
+            guard ownsBook(book.id, context: context, sessionContext: sessionContext) else { return nil }
+            // POST has committed. A failed list refresh must not prompt the
+            // author to create a duplicate or pop a newer navigation.
             chapters = sync.cache.chapters(bookID: book.id)
-            if let created = chapters.first(where: { $0.id == chapter.id }) {
-                replaceCurrentDestination(with: created, orAppend: !replacingCurrentDestination)
-                return created
-            }
-            return nil
+            await refreshChapters(bookId: book.id)
+            guard ownsBook(book.id, context: context, sessionContext: sessionContext),
+                  chapterNavigationID == navigation, !Task.isCancelled,
+                  let created = chapters.first(where: { $0.id == chapter.id }) else { return nil }
+            replaceCurrentDestination(with: created, orAppend: !replacingCurrentDestination)
+            return created
         } catch {
             session.notices.publish(error)
             return nil
@@ -481,35 +509,62 @@ final class WorkspaceStore: ObservableObject {
     @discardableResult
     func saveBook(title: String, world: String) async -> Bool {
         guard let book = session.currentBook else { return false }
+        return await saveBook(title: title, world: world, bookID: book.id,
+                              bookContextID: session.bookContextID, expectedRevision: book.contentRevision) != nil
+    }
+
+    func saveBook(title: String, world: String, bookID: String, bookContextID: UUID,
+                  expectedRevision: Int) async -> Book? {
+        guard !Task.isCancelled, let book = session.currentBook,
+              book.id == bookID, session.bookContextID == bookContextID else { return nil }
+        guard book.contentRevision == expectedRevision else {
+            session.notices.publish("书籍资料已更新。当前输入仍保留，请对照最新书名和世界观后再编辑。")
+            return nil
+        }
+
         let context = contextID
-        let sessionContext = session.bookContextID
         let payload = BookPayload(title: title, world_setting: world)
-        let baseBook = sync.cache.books().first(where: { $0.id == book.id }) ?? book
+        let baseBook = sync.cache.books().first {
+            $0.id == bookID && $0.contentRevision == expectedRevision
+        } ?? book
         let base = BookPayload(title: baseBook.title, world_setting: baseBook.worldSetting)
-        let receipt = sync.beginDirectMutation(kind: .book, id: book.id, path: "/books/\(book.id)", method: "PATCH", baseRevision: book.contentRevision, payload: payload, baseSnapshot: base)
+        let path = "/books/\(bookID)"
+        let receipt = sync.beginDirectMutation(kind: .book, id: bookID, path: path, method: "PATCH",
+                                               baseRevision: expectedRevision, payload: payload, baseSnapshot: base)
         defer { sync.finishDirectMutation(receipt) }
         do {
-            let updated: Book = try await session.api.request("/books/\(book.id)", method: "PATCH", body: payload, ifMatch: book.contentRevision)
+            let updated: Book = try await session.api.request(path, method: "PATCH", body: payload, ifMatch: expectedRevision)
             sync.upsertBook(updated)
             sync.acknowledge(receipt, response: updated)
             sync.markOnline()
-            guard ownsBook(book.id, context: context, sessionContext: sessionContext), !Task.isCancelled else { return false }
-            session.currentBook = sync.overlayBook(updated)
-            return true
+            guard ownsBook(bookID, context: context, sessionContext: bookContextID), !Task.isCancelled else { return nil }
+            let latest = sync.cache.books().first {
+                $0.id == bookID && $0.contentRevision >= updated.contentRevision
+            } ?? updated
+            if (session.currentBook?.contentRevision ?? 0) <= latest.contentRevision {
+                session.currentBook = sync.overlayBook(latest)
+            }
+            guard updated.title == title, updated.worldSetting == world else {
+                session.notices.publish("书籍资料在保存期间又有更新。当前输入仍保留，请核对最新内容。")
+                return nil
+            }
+            return updated
         } catch {
             if let conflict = error as? APIError, case .writeConflict = conflict {
-                await sync.recordWriteConflict(kind: .book, id: book.id, path: "/books/\(book.id)", method: "PATCH", baseRevision: book.contentRevision, payload: payload, baseSnapshot: base, receipt: receipt, error: conflict, api: session.api)
-                if sync.conflict(for: .book, id: book.id) != nil { session.notices.publish(error) }
+                await sync.recordWriteConflict(kind: .book, id: bookID, path: path, method: "PATCH", baseRevision: expectedRevision,
+                                               payload: payload, baseSnapshot: base, receipt: receipt, error: conflict, api: session.api)
+                if sync.conflict(for: .book, id: bookID) != nil { session.notices.publish(error) }
             } else if !sync.enqueueDirectFailure(
-                error, kind: .book, id: book.id, path: "/books/\(book.id)", method: "PATCH",
-                baseRevision: book.contentRevision, payload: payload, baseSnapshot: base, receipt: receipt
+                error, kind: .book, id: bookID, path: path, method: "PATCH",
+                baseRevision: expectedRevision, payload: payload, baseSnapshot: base, receipt: receipt
             ) {
                 session.notices.publish("书籍修改未能安全进入同步队列，请保留当前页面后重试。", critical: true)
             }
-            if ownsBook(book.id, context: context, sessionContext: sessionContext) {
+            if ownsBook(bookID, context: context, sessionContext: bookContextID),
+               session.currentBook?.contentRevision == expectedRevision {
                 session.currentBook = sync.overlayBook(baseBook)
             }
-            return false
+            return nil
         }
     }
 
@@ -526,13 +581,6 @@ final class WorkspaceStore: ObservableObject {
             status: chapter.status,
             source: chapter.source,
             updatedAt: chapter.updatedAt,
-            archiveStatus: chapter.archive?.status ?? "stale",
-            archiveSchema: chapter.archive?.archiveSchema ?? "none",
-            archiveCanRetry: chapter.archive?.canRetry ?? false,
-            archiveLatestAttemptStatus: chapter.archive?.latestAttemptStatus,
-            archiveEffectiveStatus: chapter.archive?.effectiveStatus ?? "none",
-            archiveStateStatus: chapter.archive?.stateStatus ?? "none",
-            archiveStateUncertaintyCount: chapter.archive?.stateUncertainties.count ?? 0,
             contentRevision: chapter.contentRevision
         )
     }

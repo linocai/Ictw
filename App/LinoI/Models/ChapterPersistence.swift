@@ -9,15 +9,10 @@ private struct CachedChapterTaskOutcome: Codable {
     let formatVersion: Int?
     let kind: Kind
     let inputFingerprint: String?
-    /// v1.5 review compatibility only. Records using the old body-only
-    /// fingerprint are deliberately ignored because they can outlive edits to
-    /// the Bible, target count, selected characters, or a cross-device success.
-    let contentFingerprint: String?
     let message: String
     let code: String?
     let stageRawValue: Int?
     let validationReason: String?
-    let pendingExemptionNames: [String]?
     let jobID: String?
     /// The target is persisted only for an explicit visible-prose Checker
     /// task.  Cache recovery must never infer it from the job kind.
@@ -27,22 +22,16 @@ private struct CachedChapterTaskOutcome: Codable {
     /// newer local recovery instruction after refresh or cold load.
     let isPreJobCheckerFailure: Bool?
     let supersededJobID: String?
-    /// Retry may fail while resolving configuration before it creates a new
-    /// JobRun, so this opaque server handle must survive the local recovery.
-    let candidateCheckerRetrySourceJobID: String?
-    let checkerRetryRequestID: String?
+
 }
 
 struct ChapterTaskOutcome: Equatable, Sendable {
     let phase: ChapterWritingPhase
     let validationReason: String?
-    let pendingExemptionNames: [String]
     let jobID: String?
     let checkerTarget: String?
     let isPreJobCheckerFailure: Bool
     let supersededJobID: String?
-    let candidateCheckerRetrySourceJobID: String?
-    let checkerRetryRequestID: String?
 }
 
 /// Keeps an unsuccessful task explanation available after a client restart.
@@ -52,7 +41,7 @@ struct ChapterTaskOutcome: Equatable, Sendable {
 /// plus already-safe presentation details.
 enum ChapterTaskOutcomeStore {
     private static let keyPrefix = "linoi.chapter-task-outcome"
-    private static let currentFormatVersion = 3
+    private static let currentFormatVersion = 4
 
     static func load(
         chapter: Chapter,
@@ -69,10 +58,8 @@ enum ChapterTaskOutcomeStore {
             return nil
         }
         let stage = record.stageRawValue.flatMap(ChapterGenerationStage.init(rawValue:))
-        // Finalized chapters normally present server archive state.  The one
-        // exception is a failed visible-prose Checker task: it neither alters
-        // the archive nor the accepted prose, and losing its explicit target
-        // would turn its recovery action into “start next chapter”.
+        // Only a review of this exact accepted manuscript can survive
+        // finalization as a local recovery instruction.
         let isVisibleCheckerFailure = record.checkerTarget == "visible_draft"
             && stage == .bibleChecking
         if chapter.status == "finalized" && !isVisibleCheckerFailure {
@@ -89,13 +76,10 @@ enum ChapterTaskOutcomeStore {
         return ChapterTaskOutcome(
             phase: phase,
             validationReason: record.validationReason,
-            pendingExemptionNames: record.pendingExemptionNames ?? [],
             jobID: record.jobID,
             checkerTarget: record.checkerTarget,
             isPreJobCheckerFailure: record.isPreJobCheckerFailure ?? false,
-            supersededJobID: record.supersededJobID,
-            candidateCheckerRetrySourceJobID: record.candidateCheckerRetrySourceJobID,
-            checkerRetryRequestID: record.checkerRetryRequestID
+            supersededJobID: record.supersededJobID
         )
     }
 
@@ -103,13 +87,10 @@ enum ChapterTaskOutcomeStore {
         phase: ChapterWritingPhase,
         chapter: Chapter,
         validationReason: String? = nil,
-        pendingExemptionNames: [String] = [],
         jobID: String? = nil,
         checkerTarget: String? = nil,
         isPreJobCheckerFailure: Bool = false,
         supersededJobID: String? = nil,
-        candidateCheckerRetrySourceJobID: String? = nil,
-        checkerRetryRequestID: String? = nil,
         defaults: UserDefaults? = nil
     ) {
         let defaults = defaults ?? DebugRuntimeConfiguration.defaults ?? .standard
@@ -120,36 +101,28 @@ enum ChapterTaskOutcomeStore {
                 formatVersion: currentFormatVersion,
                 kind: .failed,
                 inputFingerprint: taskInputFingerprint(chapter),
-                contentFingerprint: nil,
                 message: message,
                 code: code,
                 stageRawValue: stage?.rawValue,
                 validationReason: validationReason,
-                pendingExemptionNames: pendingExemptionNames,
                 jobID: jobID,
                 checkerTarget: checkerTarget,
                 isPreJobCheckerFailure: isPreJobCheckerFailure,
-                supersededJobID: supersededJobID,
-                candidateCheckerRetrySourceJobID: candidateCheckerRetrySourceJobID,
-                checkerRetryRequestID: checkerRetryRequestID
+                supersededJobID: supersededJobID
             )
         case .cancelled(let message, let stage):
             record = CachedChapterTaskOutcome(
                 formatVersion: currentFormatVersion,
                 kind: .cancelled,
                 inputFingerprint: taskInputFingerprint(chapter),
-                contentFingerprint: nil,
                 message: message,
                 code: nil,
                 stageRawValue: stage?.rawValue,
                 validationReason: validationReason,
-                pendingExemptionNames: pendingExemptionNames,
                 jobID: jobID,
                 checkerTarget: checkerTarget,
                 isPreJobCheckerFailure: isPreJobCheckerFailure,
-                supersededJobID: supersededJobID,
-                candidateCheckerRetrySourceJobID: candidateCheckerRetrySourceJobID,
-                checkerRetryRequestID: checkerRetryRequestID
+                supersededJobID: supersededJobID
             )
         default:
             return
@@ -171,10 +144,8 @@ enum ChapterTaskOutcomeStore {
             chapter.title,
             chapter.userPrompt,
             chapter.draftText,
-            chapter.longSummary,
-            chapter.headline,
+            chapter.authorNote,
             chapter.characterLinks.map(\.characterId).sorted().joined(separator: "\u{1F}"),
-            chapter.exemptedCharacterNames.sorted().joined(separator: "\u{1F}"),
         ]
         let canonical = scalarParts
             .map { "\($0.utf8.count):\($0)" }
@@ -198,11 +169,11 @@ private struct ReaderPositionRecord: Codable {
 enum ReaderPositionStore {
     private static let keyPrefix = "linoi.reader-position"
 
-    static func load(bookID: String, chapterID: String, text: String) -> Double? {
+    static func load(bookID: String, chapterID: String, contentFingerprint: String, defaults: UserDefaults) -> Double? {
         guard
-            let data = UserDefaults.standard.data(forKey: key(bookID: bookID, chapterID: chapterID)),
+            let data = defaults.data(forKey: key(bookID: bookID, chapterID: chapterID)),
             let record = try? JSONDecoder().decode(ReaderPositionRecord.self, from: data),
-            record.contentFingerprint == fingerprint(text),
+            record.contentFingerprint == contentFingerprint,
             record.relativeOffset.isFinite
         else {
             return nil
@@ -213,16 +184,17 @@ enum ReaderPositionStore {
     static func save(
         bookID: String,
         chapterID: String,
-        text: String,
-        relativeOffset: Double
+        contentFingerprint: String,
+        relativeOffset: Double,
+        defaults: UserDefaults
     ) {
         guard relativeOffset.isFinite else { return }
         let record = ReaderPositionRecord(
-            contentFingerprint: fingerprint(text),
+            contentFingerprint: contentFingerprint,
             relativeOffset: min(max(relativeOffset, 0), 1)
         )
         guard let data = try? JSONEncoder().encode(record) else { return }
-        UserDefaults.standard.set(data, forKey: key(bookID: bookID, chapterID: chapterID))
+        defaults.set(data, forKey: key(bookID: bookID, chapterID: chapterID))
     }
 
     static func fingerprint(_ text: String) -> String {

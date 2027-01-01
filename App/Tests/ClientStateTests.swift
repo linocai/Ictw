@@ -56,15 +56,12 @@ private func makeChapterSummary(
 }
 
 private func testProtocolErrorReasonsRemainVisible() throws {
-    let memory = WriteJobStatus(chapterId: "chapter-1", kind: "write", phase: "failed", errorCode: "memory_selection_invalid", errorMessage: "具体失败原因：引用了候选外的来源")
-    try expect(LinoErrorPresenter.present(jobFailure: memory).message.contains("引用了候选外的来源"), "Memory Selector failures retain their safe, actionable reason")
-
     let checker = WriteJobStatus(chapterId: "chapter-1", kind: "check", phase: "failed", errorCode: "checker_invalid_response", errorMessage: "name_use 引用了候选外的来源")
     let message = LinoErrorPresenter.present(jobFailure: checker).message
     try expect(message.contains("尚未得到可用结论") && !message.contains("name_use"), "Checker protocol details must be mapped to safe recovery copy")
 }
 
-private func testLegacySynopsisDecodesAsCanonicalSummary() throws {
+private func testLegacyChapterDropsRetiredMemory() throws {
     let object: [String: Any] = [
         "id": "chapter-legacy",
         "book_id": "book-1",
@@ -81,7 +78,9 @@ private func testLegacySynopsisDecodesAsCanonicalSummary() throws {
     ]
     let data = try JSONSerialization.data(withJSONObject: object)
     let chapter = try JSONDecoder().decode(Chapter.self, from: data)
-    try expect(chapter.longSummary == "旧版梗概原文", "legacy synopsis must remain visible as the canonical summary")
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chapter)) as? [String: Any]
+    try expect(chapter.draftText == "正文" && chapter.status == "finalized", "old cached prose must remain readable")
+    try expect(encoded?["summary"] == nil && encoded?["headline"] == nil, "retired memory must not travel into the new chapter cache")
 }
 
 private func testConnectionDefaultMigrationPreservesCustomEndpoint() throws {
@@ -174,7 +173,6 @@ private func testLegacyCharactersDefaultMissingRevisions() throws {
     ])
     let character = try JSONDecoder().decode(Character.self, from: data)
     try expect(character.contentRevision == 0, "pre-v2.1 characters must decode without content_revision")
-    try expect(character.events.first?.contentRevision == 0, "pre-v2.1 character events must decode without content_revision")
     _ = try JSONEncoder().encode(character)
 
     let profileData = try JSONSerialization.data(withJSONObject: [
@@ -263,7 +261,6 @@ private func testLocalDraftRoundTripPreservesAuthorInputs() throws {
     chapter.authorNote = "避免直白解释"
     chapter.draftText = "离线正文"
     chapter.characterLinks = [ChapterLink(characterId: "character-2")]
-    chapter.exemptedCharacterNames = ["未登场人物"]
     chapter.contentRevision = 9
 
     let original = LocalChapterDraft(chapter: chapter, dirty: true)
@@ -274,7 +271,7 @@ private func testLocalDraftRoundTripPreservesAuthorInputs() throws {
     try expect(restored.version == LocalChapterDraft.currentVersion, "new local drafts must write their schema version")
     try expect(applied.title == chapter.title && applied.userPrompt == chapter.userPrompt, "local draft must restore author title and intent")
     try expect(applied.authorNote == chapter.authorNote && applied.draftText == chapter.draftText, "local draft must restore author note and prose")
-    try expect(applied.characterLinks == chapter.characterLinks && applied.exemptedCharacterNames == chapter.exemptedCharacterNames, "local draft must restore character selection and exemptions")
+    try expect(applied.characterLinks == chapter.characterLinks, "local draft must restore character selection")
 }
 
 private func testOfflineSnapshotCacheKeepsResourcesSeparate() throws {
@@ -304,6 +301,99 @@ private func testSyncCacheReportsWriteFailure() throws {
     let cache = ClientSnapshotCache(root: root)
     try expect(!cache.saveMutations([]), "pending mutation persistence must report a blocked cache path")
     try expect(!cache.saveConflicts([]), "conflict persistence must report a blocked cache path")
+}
+
+private func testRetiredCacheProjectionMigration() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent("ictw-retired-projections-\(UUID().uuidString)")
+    let syncRoot = root.appendingPathComponent("sync")
+    let chapters = syncRoot.appendingPathComponent("chapters")
+    let people = syncRoot.appendingPathComponent("characters")
+    let drafts = root.appendingPathComponent("drafts")
+    let chapterFile = chapters.appendingPathComponent("chapter-1.json")
+    let wrongName = chapters.appendingPathComponent("different-id.json")
+    let badChapter = chapters.appendingPathComponent("broken.json")
+    let linkedChapter = chapters.appendingPathComponent("linked.json")
+    let unrelated = root.appendingPathComponent("unrelated.json")
+    let peopleFile = people.appendingPathComponent("book-1.json")
+    let checkedFile = drafts.appendingPathComponent("chapter-1.checked-v1.json")
+    let badChecked = drafts.appendingPathComponent("bad.checked-v1.json")
+    let authorDraft = drafts.appendingPathComponent("chapter-1.json")
+    let retryMarker = root.appendingPathComponent("retry-marker")
+    defer {
+        let leafFiles = [chapterFile, wrongName, badChapter, linkedChapter, unrelated, peopleFile, checkedFile, badChecked, authorDraft,
+                         syncRoot.appendingPathComponent(".v31-snapshot-projections-cleaned"),
+                         drafts.appendingPathComponent(".v31-checked-projections-cleaned"), retryMarker]
+        for file in leafFiles { try? files.removeItem(at: file) }
+        for directory in [chapters, people, syncRoot, drafts, root] {
+            if (try? files.contentsOfDirectory(atPath: directory.path).isEmpty) == true { try? files.removeItem(at: directory) }
+        }
+    }
+    for directory in [chapters, people, drafts] { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
+
+    var chapter = try makeChapter()
+    chapter.contentRevision = 17
+    var chapterJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(chapter)) as! [String: Any]
+    chapterJSON["archive"] = ["summary": "retired"]
+    chapterJSON["summary"] = "old generated summary"
+    chapterJSON["future"] = ["archive": "unrecognized extension"]
+    let oldChapter = try JSONSerialization.data(withJSONObject: chapterJSON)
+    try oldChapter.write(to: chapterFile)
+    try oldChapter.write(to: wrongName)
+    try Data("broken".utf8).write(to: badChapter)
+    chapterJSON["id"] = "linked"
+    let linkedData = try JSONSerialization.data(withJSONObject: chapterJSON)
+    try linkedData.write(to: unrelated)
+    try files.createSymbolicLink(at: linkedChapter, withDestinationURL: unrelated)
+    try JSONSerialization.data(withJSONObject: [[
+        "id": "person-1", "book_id": "book-1", "name": "角色", "fixed_profile": "作者原文",
+        "content_revision": 9, "events": [["legacy": true]], "dynamic_fields": ["old": "state"], "future": true,
+    ]]).write(to: peopleFile)
+
+    let snapshot = CheckedDraftSnapshot(chapter: chapter, checkerResult: CheckerResult(verdict: "suspect"))
+    var snapshotJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as! [String: Any]
+    snapshotJSON["checkerResult"] = ["verdict": "suspect", "future": "checker extension", "issues": [
+        ["source_kind": "history", "source_id": "retired", "source_evidence": "old quotation", "draft_evidence": "current line", "reason": "check reason"],
+        ["source_kind": "prior_state", "source_evidence": "old state"],
+        ["source_kind": "world", "source_evidence": "author world", "future": "issue extension"],
+    ]]
+    try JSONSerialization.data(withJSONObject: snapshotJSON).write(to: checkedFile)
+    try Data("broken checker".utf8).write(to: badChecked)
+    let dirty = try JSONEncoder().encode(LocalChapterDraft(chapter: chapter, dirty: true))
+    try dirty.write(to: authorDraft)
+
+    let cache = ClientSnapshotCache(root: syncRoot)
+    let draftCache = ChapterDraftCache(directory: drafts)
+    let currentChapter = try JSONSerialization.jsonObject(with: Data(contentsOf: chapterFile)) as! [String: Any]
+    let currentPeople = try JSONSerialization.jsonObject(with: Data(contentsOf: peopleFile)) as! [[String: Any]]
+    let checkerFile = try JSONSerialization.jsonObject(with: Data(contentsOf: checkedFile)) as! [String: Any]
+    let checker = checkerFile["checkerResult"] as! [String: Any]
+    let issues = checker["issues"] as! [[String: Any]]
+    try expect(cache.chapter(id: chapter.id) == chapter && currentChapter["archive"] == nil && currentChapter["summary"] == nil,
+               "migration must preserve the chapter and remove generated projections")
+    try expect((currentChapter["future"] as? [String: String])?["archive"] == "unrecognized extension",
+               "retired keys must only be removed at their known schema location")
+    try expect(cache.characters(bookID: "book-1").first?.fixedProfile == "作者原文" && currentPeople[0]["content_revision"] as? Int == 9
+               && currentPeople[0]["events"] == nil && currentPeople[0]["dynamic_fields"] == nil && currentPeople[0]["future"] as? Bool == true,
+               "migration must retain fixed profiles, revisions and unknown extensions")
+    try expect(issues[0]["source_evidence"] == nil && issues[1]["source_evidence"] == nil && issues[0]["draft_evidence"] as? String == "current line"
+               && issues[2]["source_evidence"] as? String == "author world" && checker["future"] as? String == "checker extension",
+               "migration must remove retired Checker quotations without erasing current evidence")
+    try expect(draftCache.loadCheckedSnapshot(chapterId: chapter.id)?.applies(to: chapter) == true,
+               "a cleaned Checker snapshot must retain its baseline and attribution")
+    let untouched = try [authorDraft, wrongName, unrelated, badChecked, badChapter].map { try Data(contentsOf: $0) }
+    try expect(untouched == [dirty, oldChapter, linkedData, Data("broken checker".utf8), Data("broken".utf8)],
+               "migration must leave dirty drafts, unknown identities, symlink targets and malformed records untouched")
+
+    var attempts = 0
+    RetiredCacheProjectionMigration.runOnce(in: root, marker: retryMarker.lastPathComponent) {
+        attempts += 1
+        throw CocoaError(.fileWriteNoPermission)
+    }
+    try expect(!files.fileExists(atPath: retryMarker.path), "failed migrations must keep the retry pending")
+    RetiredCacheProjectionMigration.runOnce(in: root, marker: retryMarker.lastPathComponent) { attempts += 1 }
+    RetiredCacheProjectionMigration.runOnce(in: root, marker: retryMarker.lastPathComponent) { attempts += 1 }
+    try expect(attempts == 2 && files.fileExists(atPath: retryMarker.path), "a successful retry must mark the migration complete exactly once")
 }
 
 private func testInspirationResponseAndEmptySnapshotRequestDecode() throws {
@@ -400,26 +490,8 @@ private func testInspirationErrorsUseAuthorFacingCopy() throws {
             violations: []
         )
     )
-    try expect(configuration.contains("设置 → Agent"), "configuration copy must tell the author where to act")
+    try expect(configuration.contains("角色设置"), "configuration copy must tell the author where to act")
     try expect(!configuration.contains("llm_profile"), "configuration copy must hide internal error codes")
-
-    let unselectedCharacter = InspirationErrorCopy.message(
-        for: APIError.validation(
-            statusCode: 409,
-            code: "inspiration_unselected_character",
-            message: "server fallback",
-            names: [],
-            violations: []
-        )
-    )
-    try expect(
-        unselectedCharacter.contains("未选择的已有角色"),
-        "inspiration validation copy must reveal the safe character-whitelist cause"
-    )
-    try expect(
-        !unselectedCharacter.contains("server fallback"),
-        "inspiration validation copy must use stable author-facing wording"
-    )
 
     let oldBackend = InspirationErrorCopy.message(for: APIError.http(404, "Not Found"))
     try expect(oldBackend.contains("更新后端"), "old backend copy must explain the required action")
@@ -435,16 +507,14 @@ private func makeStatus(
         chapterId: "chapter-1",
         jobId: "job-1",
         outcomeCurrent: outcomeCurrent,
-        kind: kind ?? (phase == "extracting" ? "extract" : "write"),
+        kind: kind ?? "write",
         phase: phase,
         attempt: nil,
         errorCode: phase == "failed" ? "revision_failed" : nil,
         errorMessage: nil,
         errorContext: nil,
         violations: nil,
-        chapter: nil,
-        updatedCharacterIds: nil,
-        addedEventIds: nil
+        chapter: nil
     )
 }
 
@@ -510,7 +580,7 @@ private func testInterruptedJobUsesRecordedPhase() throws {
     validating.errorContext = JobErrorContext(
         agentRole: "writer", modelName: "writer-model", upstreamReason: nil,
         finishReason: nil, blockReason: nil, httpStatus: nil,
-        completionWarning: nil, droppedStateComponents: nil, interruptedPhase: "validating"
+        interruptedPhase: "validating"
     )
     try expect(
         ChapterJobFailureStage.resolve(validating) == .deterministicValidation,
@@ -536,14 +606,13 @@ private func testInterruptedJobUsesRecordedPhase() throws {
     visibleChecker.errorContext = JobErrorContext(
         agentRole: "checker", modelName: "checker-model", upstreamReason: nil,
         finishReason: nil, blockReason: nil, httpStatus: nil,
-        completionWarning: nil, droppedStateComponents: nil, interruptedPhase: "checking"
+        interruptedPhase: "checking"
     )
     visibleChecker.checkerTarget = "visible_draft"
     try expect(LinoErrorPresenter.present(jobFailure: visibleChecker).message.contains("请重新复查"), "a visible Checker interruption must guide the author back to recheck")
 
     var hiddenChecker = visibleChecker
     hiddenChecker.checkerTarget = "generated_candidate"
-    hiddenChecker.canRetryChecker = true
     try expect(LinoErrorPresenter.present(jobFailure: hiddenChecker).message.contains("刷新当前任务状态"), "a historical hidden check must use read-only recovery")
 }
 
@@ -622,7 +691,7 @@ private func testOldOrFinalizedServerFailureIsDiscarded() throws {
         chapter: finalized,
         hasLocalInputDivergence: false
     )
-    try expect(finalizedExtractFailure == .currentTerminal, "the current extractor failure must remain visible on a finalized chapter")
+    try expect(finalizedExtractFailure == .none, "historical extract jobs must be ignored by current chapter recovery")
 }
 
 private func testOldServerFailureRemainsLocalOnly() throws {
@@ -668,8 +737,7 @@ private func testCachedFailureRestoresSafeDetails() throws {
     ChapterTaskOutcomeStore.save(
         phase: phase,
         chapter: chapter,
-        validationReason: "正文含未获准人物",
-        pendingExemptionNames: ["林夕"],
+        validationReason: "正文没有正常结束",
         jobID: "job-1",
         defaults: defaults
     )
@@ -678,8 +746,7 @@ private func testCachedFailureRestoresSafeDetails() throws {
         throw TestFailure.assertion("cached failure was not restored")
     }
     try expect(restored.phase == phase, "failure phase must survive restart")
-    try expect(restored.validationReason == "正文含未获准人物", "validation detail must survive restart")
-    try expect(restored.pendingExemptionNames == ["林夕"], "exemption action inputs must survive restart")
+    try expect(restored.validationReason == "正文没有正常结束", "validation detail must survive restart")
     try expect(restored.jobID == "job-1", "job identity must survive restart")
 }
 
@@ -709,58 +776,24 @@ private func testCachedFailureInvalidatesOnAnyInputChangeOrFinalization() throws
     )
 
     ChapterTaskOutcomeStore.save(
-        phase: .failed(code: "extract_failed", message: "失败", stage: .extraction),
+        phase: .failed(code: "writer_failed", message: "失败", stage: .drafting),
+        chapter: chapter,
+        defaults: defaults
+    )
+    var changedNote = chapter
+    changedNote.authorNote = "下一稿的备注"
+    try expect(ChapterTaskOutcomeStore.load(chapter: changedNote, defaults: defaults) == nil,
+               "a changed author note must invalidate a previous job outcome")
+
+    ChapterTaskOutcomeStore.save(
+        phase: .failed(code: "writer_failed", message: "失败", stage: .drafting),
         chapter: chapter,
         defaults: defaults
     )
     var finalized = chapter
     finalized.status = "finalized"
-    finalized.archive = ChapterArchive(
-        status: "failed", archiveSchema: "v2", revisionId: nil, revision: nil,
-        summary: "", facts: [], stateDeltaCount: 0,
-        errorCode: "extract_failed", errorMessage: "归档失败",
-        canRetry: false, latestAttemptStatus: "failed", inactivePreview: nil
-    )
-    try expect(
-        ChapterTaskOutcomeStore.load(chapter: finalized, defaults: defaults) == nil,
-        "a finalized chapter without a current retryable archive failure must discard cached state"
-    )
-
-    ChapterTaskOutcomeStore.save(
-        phase: .failed(code: "extract_failed", message: "归档失败", stage: .extraction),
-        chapter: chapter,
-        defaults: defaults
-    )
-    finalized.archive?.canRetry = true
-    let restored = ChapterTaskOutcomeStore.load(chapter: finalized, defaults: defaults)
-    try expect(
-        restored == nil,
-        "a finalized chapter must use its current server archive reason, never an unverifiable cached extractor failure"
-    )
-}
-
-private func testV16ContextAndCheckerDecode() throws {
-    let object: [String: Any] = [
-        "chapter_id": "chapter-1", "kind": "write", "phase": "done",
-        "memory_context": [
-            "memory_brief": [["text": "第 1 章事实"]],
-            "previous_ending": "上一章结尾",
-            "memory_non_whitespace_count": 8,
-            "sources": [["id": "chapter:1:summary", "chapter_index": 1, "memory_type": "summary", "source_excerpt": "原始依据"]],
-            "conflicts": [["text": "历史记录与 Bible 可能不同", "source_ids": ["chapter:1:summary"]]],
-        ],
-        "checker_result": ["verdict": "suspect", "issues": [["kind": "new_plot", "draft_evidence": "正文片段", "bible_evidence": "Bible 片段", "reason": "会影响后续事实"]], "draft_fingerprint": "fingerprint"],
-        "visible_checker_result": ["verdict": "passed", "issues": [], "draft_fingerprint": "visible-fingerprint"],
-    ]
-    let data = try JSONSerialization.data(withJSONObject: object)
-    let status = try JSONDecoder().decode(WriteJobStatus.self, from: data)
-    try expect(status.memoryContext?.brief == "第 1 章事实", "v1.6 memory brief must decode")
-    try expect(status.memoryContext?.previousTail == "上一章结尾", "previous ending must stay separate")
-    try expect(status.memoryContext?.sources.first?.excerpt == "原始依据", "source excerpts must decode")
-    try expect(status.checkerResult?.displayVerdict == "suspect", "checker verdict must decode")
-    try expect(status.visibleCheckerResult?.isPassed == true, "visible draft Checker result must decode separately")
-    try expect(status.checkerResult?.issues?.first?.bibleEvidence == "Bible 片段", "checker evidence must decode")
-    try expect(ChapterWritingPhase.legacyRevising.label == "旧版任务记录", "legacy phase must not expose Reviser")
+    try expect(ChapterTaskOutcomeStore.load(chapter: finalized, defaults: defaults) == nil,
+               "a finalized chapter must discard a prior Writer failure")
 }
 
 private func testRejectedCandidateKeepsSpecificCheckerReasonsSeparate() throws {
@@ -793,105 +826,9 @@ private func testRejectedCandidateKeepsSpecificCheckerReasonsSeparate() throws {
     try expect(presented.message.contains("新增了 Bible 未授权剧情"), "notification must retain the specific safe reason")
     try expect(!presented.message.contains("候选证据") && !presented.message.contains("Bible 证据"), "rejected manuscript evidence must never appear in a notification")
     try expect(
-        status.failedCandidateCheckerResult?.displayVerdict == "violation",
-        "rejected candidate result must stay available separately"
-    )
-    try expect(
         status.visibleCheckerResult?.isPassed == true,
         "old visible draft Checker result must remain independently identifiable"
     )
-}
-
-private func testExtractorFailureKeepsSpecificBackendRule() throws {
-    let status = WriteJobStatus(
-        chapterId: "chapter-1",
-        jobId: "extract-1",
-        outcomeCurrent: true,
-        kind: "extract",
-        phase: "failed",
-        attempt: 3,
-        errorCode: "archive_validation_failed",
-        errorMessage: "Extractor 连续 3 次未通过确定性校验：证据未明确所属人物",
-        errorContext: nil,
-        violations: nil,
-        chapter: nil,
-        updatedCharacterIds: nil,
-        addedEventIds: nil
-    )
-    try expect(
-        status.specificFailureReason == "Extractor 连续 3 次未通过确定性校验：证据未明确所属人物",
-        "Extractor failures must preserve the exact safe backend rule without inventing retry permission"
-    )
-    let presented = LinoErrorPresenter.present(jobFailure: status).message
-    try expect(
-        presented.contains("证据未明确所属人物") && !presented.contains("可直接重新归档"),
-        "unverified archive retry permission must not be promised in the final notice"
-    )
-}
-
-private func testCheckerOverrideSurvivesExtractorFailure() throws {
-    let object: [String: Any] = [
-        "chapter_id": "chapter-1",
-        "job_id": "extract-override-1",
-        "outcome_current": true,
-        "kind": "extract",
-        "phase": "failed",
-        "attempt": 3,
-        "error_code": "extract_failed",
-        "error_message": "Extractor 连续 3 次未通过确定性校验：证据不足",
-        "checker_result": [
-            "override": true,
-            "draft_fingerprint": "approved-fingerprint",
-        ],
-    ]
-    let data = try JSONSerialization.data(withJSONObject: object)
-    let status = try JSONDecoder().decode(WriteJobStatus.self, from: data)
-    try expect(status.checkerResult?.isOverride == true, "explicit Checker override must decode from extract jobs")
-    try expect(
-        status.specificFailureReason?.contains("证据不足") == true
-            && status.specificFailureReason?.contains("可直接重新归档") == false,
-        "Extractor failure reason remains precise without claiming unverified retry permission"
-    )
-
-    try expect(
-        CheckerOverrideActionPolicy.shouldOffer(
-            hasDraft: true,
-            phase: .idle,
-            checkerAllowsAcceptance: false
-        ),
-        "force accept must remain available when Checker is stale, unavailable or has not run"
-    )
-    try expect(
-        !CheckerOverrideActionPolicy.shouldOffer(
-            hasDraft: true,
-            phase: .failed(code: "extract_failed", message: "失败", stage: .extraction),
-            checkerAllowsAcceptance: false
-        ),
-        "an accepted extraction failure should offer Extractor retry instead of asking for another override"
-    )
-}
-
-private func testExtractorStateSalvageWarningDecodesOnSuccessfulCompletion() throws {
-    let object: [String: Any] = [
-        "chapter_id": "chapter-1",
-        "job_id": "extract-salvaged-1",
-        "outcome_current": true,
-        "kind": "extract",
-        "phase": "done",
-        "attempt": 3,
-        "error_context": [
-            "stage": "state_salvage",
-            "completion_warning": "本章已接受；1 项人物当前状态未归档：即时快照“当前行动”的原文证据及近邻语境无法确认所属人物。正文、摘要及其余合格记忆已保存。",
-            "dropped_state_components": 1,
-        ],
-    ]
-    let data = try JSONSerialization.data(withJSONObject: object)
-    let status = try JSONDecoder().decode(WriteJobStatus.self, from: data)
-    try expect(
-        status.completionWarning == "本章已接受；1 项人物当前状态未归档：即时快照“当前行动”的原文证据及近邻语境无法确认所属人物。正文、摘要及其余合格记忆已保存。",
-        "successful conservative state salvage must surface its exact Chinese warning"
-    )
-    try expect(status.errorContext?.droppedStateComponents == 1, "dropped state count must decode")
 }
 
 private func testDraftReadyDoesNotPretendCheckerPassed() throws {
@@ -949,33 +886,11 @@ private func testLateRefreshCannotOverwriteLocalCharacterEdit() throws {
 }
 
 private func testFailedRegenerationKeepsVisibleDraftActions() throws {
-    let failed = ChapterWritingPhase.failed(
-        code: "checker_rejected",
-        message: "新候选未通过",
-        stage: .bibleChecking
-    )
-    try expect(
-        VisibleDraftActionPolicy.canCheck(hasDraft: true, phase: failed),
-        "a preserved visible baseline must remain eligible for Checker after regeneration fails"
-    )
-    try expect(
-        VisibleDraftActionPolicy.canAccept(
-            hasDraft: true,
-            phase: failed,
-            checkerApplies: true,
-            checkerPassed: true
-        ),
-        "a preserved baseline with its own current pass must remain acceptable"
-    )
-    try expect(
-        !VisibleDraftActionPolicy.canAccept(
-            hasDraft: true,
-            phase: failed,
-            checkerApplies: false,
-            checkerPassed: false
-        ),
-        "a preserved baseline without a current pass must require recheck"
-    )
+    let phase = ChapterWritingPhase.failed(code: "write_failed", message: "生成未完成", stage: .drafting)
+    let snapshot = V2DeskPresentation.make(makeV2DeskSource(chapter: try makeChapter(), writingPhase: phase))
+    try expect(snapshot.commands.canRewrite && !snapshot.isBodyReadOnly, "a failed replacement should leave the current draft editable")
+    try expect(snapshot.primaryAction == .retryGeneration, "generation can be explicitly retried")
+    try expect(snapshot.taskBanner?.text.contains("当前正文已保留") == true, "the author needs to know which prose remains available")
 }
 
 private func testLocalDraftPersistsOnlyAtTransitionBoundaries() throws {
@@ -999,14 +914,14 @@ private func testLocalDraftPersistsOnlyAtTransitionBoundaries() throws {
     )
 }
 
-private func testV193ArchiveAndBookPersonaDecode() throws {
+private func testOldLibraryModelsAndBookPersonaDecode() throws {
     let bookData = try JSONSerialization.data(withJSONObject: [
         "id": "book-1", "title": "测试书", "world_setting": "海上城市", "chapter_count": 2,
         "character_count": 1, "archive_pending_count": 1, "archive_attention_count": 2,
         "updated_at": "2026-08-14T12:00:00.000000",
     ])
     let book = try JSONDecoder().decode(Book.self, from: bookData)
-    try expect(book.archivePendingCount == 1 && book.archiveAttentionCount == 2, "book archive counts must decode")
+    try expect(book.chapterCount == 2 && book.characterCount == 1, "legacy responses still preserve book counts")
 
     let summaryData = try JSONSerialization.data(withJSONObject: [
         "id": "chapter-1", "book_id": "book-1", "index": 1, "title": "第一章", "status": "finalized",
@@ -1014,7 +929,7 @@ private func testV193ArchiveAndBookPersonaDecode() throws {
         "archive_schema": "v2", "archive_can_retry": true, "archive_latest_attempt_status": "failed",
     ])
     let summary = try JSONDecoder().decode(ChapterSummary.self, from: summaryData)
-    try expect(summary.archiveCanRetry && summary.archiveStatus == "failed", "chapter archive health must decode")
+    try expect(summary.status == "finalized" && summary.title == "第一章", "legacy responses still preserve chapter state")
 
     let personaData = try JSONSerialization.data(withJSONObject: [
         "agent_role": "writer", "source": "book", "book_persona": "短句", "global_persona": "全局",
@@ -1067,21 +982,6 @@ private func testCheckedSnapshotAndExportComposer() throws {
     try expect(
         ExportPresentationPolicy.availableScopes(currentChapterID: "chapter-1") == [.accepted, .all, .current],
         "chapter-level export must retain the current chapter scope"
-    )
-}
-
-private func testArchiveRailUsesHealthNotSchema() throws {
-    try expect(
-        ChapterArchiveRailState.resolve(status: "pending", canRetry: false) == .pending,
-        "pending archive must show even without an active archive schema"
-    )
-    try expect(
-        ChapterArchiveRailState.resolve(status: "failed", canRetry: true) == .attention,
-        "retryable failed archive must show attention even without a schema"
-    )
-    try expect(
-        ChapterArchiveRailState.resolve(status: "stale", canRetry: false) == .none,
-        "a fresh draft's default stale state must not appear as archive attention"
     )
 }
 
@@ -1171,7 +1071,7 @@ private func testV2DeskGenerationCancelAndFailurePreserveVisibleProse() throws {
     try expect(generating.chapterState == .generating, "write-side jobs must map to generating")
     try expect(generating.primaryAction == .cancelGeneration, "a generating chapter must expose cancellation as its only primary action")
     try expect(generating.taskBanner?.kind == .writing, "generation must be represented in the task banner")
-    try expect(generating.isBodyEditableWhileGenerating, "visible prose must remain editable while a job runs")
+    try expect(!generating.isBodyEditableWhileGenerating, "visible prose remains readable while manuscript mutation is paused")
     try expect(!generating.isBodyReadOnly, "generation must not make the visible prose read-only")
 
     let cancelled = V2DeskPresentation.make(makeV2DeskSource(
@@ -1370,218 +1270,7 @@ private func testAcceptanceFailureNeverRetriesGeneration() throws {
     try expect(legacy.recoveryAction == nil, "legacy presentation must not map an acceptance failure to regenerate")
 }
 
-private func testV2DeskAcceptedArchiveIsolationAndAttention() throws {
-    var newDraft = try makeChapter()
-    newDraft.draftText = "尚未接受的新草稿。"
-    newDraft.archive = ChapterArchive(
-        status: "stale",
-        archiveSchema: "",
-        revisionId: nil,
-        revision: nil,
-        summary: "",
-        facts: [],
-        stateDeltaCount: 0,
-        errorCode: nil,
-        errorMessage: nil,
-        canRetry: false,
-        latestAttemptStatus: nil,
-        inactivePreview: ChapterArchiveInactivePreview(
-            revisionId: "should-not-render",
-            revision: 0,
-            status: "stale",
-            summary: "默认草稿状态不是归档预览",
-            factCount: 1,
-            stateDeltaCount: 1
-        )
-    )
-    let notStartedArchive = V2DeskPresentation.make(makeV2DeskSource(chapter: newDraft))
-    try expect(notStartedArchive.archive == .notStarted, "a new draft's default stale archive state must not become archive attention")
-
-    var accepted = try makeChapter(status: "finalized")
-    accepted.draftText = "已经被作者接受的正文。"
-    accepted.archive = ChapterArchive(
-        status: "pending",
-        archiveSchema: "v2",
-        revisionId: nil,
-        revision: nil,
-        summary: "",
-        facts: [],
-        stateDeltaCount: 0,
-        errorCode: nil,
-        errorMessage: nil,
-        canRetry: false,
-        latestAttemptStatus: "pending",
-        inactivePreview: nil
-    )
-    let pending = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted))
-    try expect(pending.chapterState == .accepted && pending.isBodyReadOnly, "acceptance must make the manuscript read-only immediately")
-    try expect(pending.primaryAction == .startNewChapter, "archive work must not replace the accepted chapter primary action")
-    try expect(pending.primaryAction.title == "开始新一章", "accepted desk creation must not be labelled as reading navigation")
-    try expect(pending.archive == .pending, "pending archive must remain independent from accepted prose")
-    try expect(pending.taskBanner == nil, "historical archive work must not guide the current chapter workflow")
-
-    accepted.archive = ChapterArchive(
-        status: "stale",
-        archiveSchema: "v2",
-        revisionId: "revision-1",
-        revision: 1,
-        summary: "",
-        facts: [],
-        stateDeltaCount: 0,
-        errorCode: nil,
-        errorMessage: nil,
-        canRetry: true,
-        latestAttemptStatus: "stale",
-        inactivePreview: ChapterArchiveInactivePreview(
-            revisionId: "revision-1",
-            revision: 1,
-            status: "stale",
-            summary: "仅供预览的失效归档",
-            factCount: 2,
-            stateDeltaCount: 1
-        )
-    )
-    let staleFinalizedArchive = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted))
-    guard case .attention(let staleCanRetry, let stalePreview) = staleFinalizedArchive.archive else {
-        throw TestFailure.assertion("a retryable stale finalized revision must remain archive attention")
-    }
-    try expect(staleCanRetry, "retryability must distinguish a real stale revision from a new draft default")
-    try expect(stalePreview?.status == "stale" && stalePreview?.factCount == 2, "only a real inactive revision may be offered as a preview")
-
-    accepted.archive = ChapterArchive(
-        status: "failed",
-        archiveSchema: "v2",
-        revisionId: nil,
-        revision: nil,
-        summary: "",
-        facts: [],
-        stateDeltaCount: 0,
-        errorCode: "extract_failed",
-        errorMessage: "失败",
-        canRetry: true,
-        latestAttemptStatus: "failed",
-        inactivePreview: ChapterArchiveInactivePreview(
-            revisionId: "revision-1",
-            revision: 1,
-            status: "failed",
-            summary: "不可作为记忆的预览",
-            factCount: 2,
-            stateDeltaCount: 1
-        )
-    )
-    let failedArchive = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted))
-    guard case .attention(let canRetry, let preview) = failedArchive.archive else {
-        throw TestFailure.assertion("failed archive must remain an attention state, not active memory")
-    }
-    try expect(canRetry, "retry capability must come from the actual archive contract")
-    try expect(preview?.status == "failed" && preview?.factCount == 2, "inactive revision preview must remain display-only metadata")
-    try expect(failedArchive.isBodyReadOnly, "archive failure must never reopen accepted prose")
-    try expect(failedArchive.primaryAction == .startNewChapter, "archive retry must stay secondary to accepted chapter flow")
-
-    let failedExtractorState = V2DeskPresentation.make(makeV2DeskSource(
-        chapter: accepted,
-        writingPhase: .failed(
-            code: "llm_profile_not_configured",
-            message: "Extractor 尚未配置模型",
-            stage: .extraction
-        )
-    ))
-    try expect(failedExtractorState.chapterState == .accepted && failedExtractorState.isBodyReadOnly, "an Extractor configuration failure must retain the accepted reader state")
-    try expect(failedExtractorState.primaryAction == .startNewChapter, "an Extractor configuration failure must retain accepted chapter actions")
-    try expect(failedExtractorState.taskBanner == nil, "historical archive failure must have no active recovery banner")
-}
-
-private func testV220ArchiveReadModelKeepsUsableFactsAndUnknownStateVisible() throws {
-    let archiveData = try JSONSerialization.data(withJSONObject: [
-        "status": "partial", "schema": "archive-v2.1", "revision_id": "active-1", "revision": 1,
-        "summary": "可用摘要", "facts": [], "state_delta_count": 2, "can_retry": true,
-        "effective_status": "with_state_gaps", "state_status": "partial",
-        "state_uncertainties": [[
-            "code": "relationship_conflict", "severity": "warning", "scope": "character_state",
-            "slot": "relationship", "character_name": "林夕", "other_character_name": "周衡",
-            "message": "林夕的关系状态暂时无法确定。", "recovery": "重新整理第 1 章。",
-            "fact_refs": ["fact-1"], "span_ids": [], "variants": [
-                ["operation": "set", "value": "同盟"], ["operation": "replace", "value": "对立"],
-            ],
-        ]],
-        "diagnostics": [[
-            "code": "location_conflict", "severity": "warning", "scope": "character_state",
-            "slot": "location", "character_name": "陈默", "message": "陈默的位置记录不一致。",
-            "recovery": "重新整理第 2 章。", "variants": [
-                ["operation": "set", "value": "码头"], ["operation": "replace", "value": "旧城"],
-            ],
-        ]],
-        "latest_attempt": [
-            "revision_id": "retry-2", "revision": 2, "status": "failed",
-            "error_code": "llm_profile_not_configured", "error_message": "Extractor 尚未配置模型", "finished_at": "2026-09-23T10:00:00",
-        ],
-    ])
-    let archive = try JSONDecoder.lino.decode(ChapterArchive.self, from: archiveData)
-    try expect(archive.hasUsableMemory, "archive-v2.1 gaps must retain usable facts")
-    try expect(archive.stateUncertainties.count == 1, "unknown slots must not disappear while decoding")
-    try expect(archive.attentionDiagnostics.count == 2, "all bounded state gaps and diagnostics must remain available, not a fixed preview")
-    try expect(ArchiveDiagnosticPresentation.title(for: archive.attentionDiagnostics[0]) == "林夕与周衡的关系", "state-gap detail must name the people and slot")
-    try expect(ArchiveDiagnosticPresentation.variantLabel(archive.attentionDiagnostics[0].variants[1]).contains("对立"), "state-gap detail must keep conflicting values")
-    try expect(archive.attentionSummary?.contains("部分人物状态待整理") == true, "the author must see a bounded unknown-state explanation")
-    try expect(archive.recoverySuggestion.contains("先修复 Extractor 的模型配置") && archive.attentionSummary?.contains("模型配置需要先处理") == true, "a configuration-failed retry must not direct the author to repeat an unchanged archive request")
-
-    var chapter = try makeChapter(status: "finalized")
-    chapter.archive = archive
-    let snapshot = V2DeskPresentation.make(makeV2DeskSource(chapter: chapter))
-    guard case .usableWithAttention(let facts, let gaps, let detail) = snapshot.archive else {
-        throw TestFailure.assertion("usable memory with a latest failed attempt must not become a failed-only archive")
-    }
-    try expect(facts == 0 && gaps == 1 && detail?.contains("部分人物状态待整理") == true, "dual archive state must carry facts and the precise gap count")
-    try expect(snapshot.taskBanner == nil, "historical archive stays visible without prompting for a retry")
-
-    // This mirrors the active-old/latest-failed wire: the top-level archive
-    // error is absent, while the actionable explanation lives only in the
-    // nested latest attempt after a cold reload.
-    let activeOldFailureData = try JSONSerialization.data(withJSONObject: [
-        "status": "complete", "schema": "archive-v2.1", "revision_id": "active-1", "revision": 1,
-        "summary": "旧摘要仍可用", "facts": [], "state_delta_count": 1, "can_retry": true,
-        "effective_status": "full", "state_status": "complete", "state_uncertainties": [],
-        "diagnostics": [[
-            "code": "retry_advice", "severity": "warning", "message": "最近一次整理需要重试。",
-            "recovery": "确认后重新整理本章记忆。",
-        ]],
-        "latest_attempt": [
-            "revision_id": "retry-2", "revision": 2, "status": "failed",
-            "error_code": "archive_validation_failed", "error_message": "人物状态无法写入。",
-            "finished_at": "2026-09-23T10:00:00",
-        ],
-    ])
-    let activeOldFailure = try JSONDecoder.lino.decode(ChapterArchive.self, from: activeOldFailureData)
-    let activeOldDetail = activeOldFailure.attentionSummary ?? ""
-    try expect(activeOldFailure.hasUsableMemory, "an active old revision must remain usable after the latest retry fails")
-    try expect(activeOldDetail.contains("旧记忆仍可用") && activeOldDetail.contains("人物状态无法写入") && activeOldDetail.contains("archive_validation_failed") && activeOldDetail.contains("确认后重新整理"), "nested latest-attempt reason, code, and recovery must remain visible without a top-level error")
-
-    let legacyData = try JSONSerialization.data(withJSONObject: [
-        "status": "complete", "schema": "archive-v2.0", "summary": "旧摘要", "facts": [],
-        "state_delta_count": 0, "can_retry": false,
-    ])
-    let legacy = try JSONDecoder.lino.decode(ChapterArchive.self, from: legacyData)
-    try expect(legacy.effectiveStatus == "full" && legacy.stateStatus == "complete", "old cache must safely infer only its historic complete state")
-
-    let summaryData = try JSONSerialization.data(withJSONObject: [
-        "id": "chapter-1", "book_id": "book-1", "index": 1, "title": "第一章", "status": "finalized",
-        "source": "agent", "updated_at": "2026-09-23T10:00:00", "archive_status": "partial",
-        "archive_schema": "archive-v2.1", "archive_can_retry": true,
-        "archive_effective_status": "with_state_gaps", "archive_state_status": "partial",
-        "archive_state_uncertainty_count": 1, "archive_latest_attempt_status": "failed",
-    ])
-    let summary = try JSONDecoder.lino.decode(ChapterSummary.self, from: summaryData)
-    try expect(summary.archiveEffectiveStatus == "with_state_gaps" && summary.archiveStateUncertaintyCount == 1, "rails must retain effective memory and latest attention independently")
-    try expect(
-        ChapterArchiveRailState.resolve(
-            status: "complete", canRetry: true, effectiveStatus: "full",
-            latestAttemptStatus: "failed", stateUncertaintyCount: 0
-        ) == .attention,
-        "an active older archive plus a failed latest attempt must remain visible in the rail"
-    )
-}
-
-private func testV220VisibleCheckerEvidenceAndIdentityDecode() throws {
+private func testVisibleCheckerEvidenceIgnoresRetiredIdentityData() throws {
     let data = try JSONSerialization.data(withJSONObject: [
         "verdict": "violation",
         "issues": [[
@@ -1603,13 +1292,14 @@ private func testV220VisibleCheckerEvidenceAndIdentityDecode() throws {
     }
     try expect(item.sourceKind == "history" && item.sourceEvidence.contains("第 3 章"), "current visible Checker evidence must retain its safe source excerpt")
     try expect(CheckerEvidenceSourcePresentation.label(for: item.sourceKind) == "历史记忆", "source type must use author-facing Chinese copy")
-    try expect(result.identityIssues.first?.matchId == "same-name-use-1" && result.identityIssues.first?.candidates.map(\.characterId) == ["detective", "reporter"], "identity choices must decode exact name_candidates IDs in server order")
+    let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
+    try expect(encoded?["identity_issues"] == nil, "retired identity details must not travel into a review snapshot")
 
     let hiddenCandidate = try JSONDecoder.lino.decode(CheckerResult.self, from: Data(#"{"verdict":"violation","issues":[{"kind":"relation_changed","reason":"候选不符合既有关系"}]}"#.utf8))
     guard let hiddenItem = hiddenCandidate.issues?.map(V2DeskEvidenceItem.init).first else {
         throw TestFailure.assertion("reason-only candidate result must remain decodable")
     }
-    try expect(hiddenItem.draftEvidence.isEmpty && hiddenItem.bibleEvidence.isEmpty && hiddenItem.sourceEvidence.isEmpty && hiddenCandidate.identityIssues.isEmpty, "hidden candidate results must not invent public excerpts, sources, or identity rows")
+    try expect(hiddenItem.draftEvidence.isEmpty && hiddenItem.bibleEvidence.isEmpty && hiddenItem.sourceEvidence.isEmpty, "hidden candidate results must not invent public excerpts, sources, or identity rows")
 }
 
 private func testV2DeskReadingOrderSeparatesNavigationFromCreation() throws {
@@ -1661,7 +1351,7 @@ private func testV2DeskLocalSaveConnectionAndModelConfiguration() throws {
     for code in [
         "llm_profile_not_configured",
         "llm_profile_missing",
-        "extractor_thinking_not_disableable",
+        "inspiration_thinking_not_disableable",
     ] {
         let missingModel = V2DeskPresentation.make(makeV2DeskSource(
             chapter: chapter,
@@ -1712,14 +1402,14 @@ private func testV2DeskChapterCommandsAvailability() throws {
 
     let acceptedLast = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted, isLastChapterInBook: true))
     try expect(
-        acceptedLast.commands == V2DeskChapterCommands(canRewrite: true, canDelete: true),
-        "an accepted last chapter must allow both rewrite and delete"
+        acceptedLast.commands == V2DeskChapterCommands(canRewrite: false, canDelete: true),
+        "an accepted last chapter must be reopened before generation"
     )
 
     let acceptedMiddle = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted, isLastChapterInBook: false))
     try expect(
-        acceptedMiddle.commands == V2DeskChapterCommands(canRewrite: true, canDelete: false),
-        "an accepted non-last chapter may only be rewritten"
+        acceptedMiddle.commands == V2DeskChapterCommands(canRewrite: false, canDelete: false),
+        "an accepted non-last chapter must be reopened before generation"
     )
 
     var unacceptedWithProse = try makeChapter(status: "draft_ready")
@@ -1744,15 +1434,9 @@ private func testV2DeskChapterCommandsAvailability() throws {
         "an active write must disable both rewrite and delete"
     )
 
-    let extracting = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted, writingPhase: .extracting, isLastChapterInBook: true))
-    try expect(
-        extracting.commands == V2DeskChapterCommands(canRewrite: false, canDelete: false),
-        "an active extraction must disable both rewrite and delete"
-    )
-
     let refreshingChecker = V2DeskPresentation.make(makeV2DeskSource(chapter: accepted, checkerRefreshing: true, isLastChapterInBook: true))
     try expect(!refreshingChecker.commands.canRewrite, "an in-flight recheck must not allow a competing rewrite")
-    try expect(refreshingChecker.commands.canDelete, "an in-flight recheck must not block delete, which never touches the draft")
+    try expect(!refreshingChecker.commands.canDelete, "an in-flight recheck blocks competing deletion")
 }
 
 private func testV2DeskChapterCommandsDoNotAffectPrimaryAction() throws {
@@ -1787,116 +1471,16 @@ private func testV2DeskChapterCommandsDoNotAffectPrimaryAction() throws {
 }
 
 private func testV2DeskRewriteConfirmationMessageCombinations() throws {
-    try expect(V2DeskRewriteConfirmation.title == "重写这一章？", "rewrite confirmation must keep its exact dialog title")
-
-    let affected = [
-        RewriteImpactChapter(id: "chapter-6", index: 6, title: "第六章"),
-        RewriteImpactChapter(id: "chapter-4", index: 4, title: "第四章"),
-    ]
-    let acceptedWithImpact = V2DeskRewriteConfirmation.message(isAccepted: true, affected: affected, previewUnavailable: false)
-    try expect(
-        acceptedWithImpact == """
-        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
-        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
-        第 4、6 章的旧归档资料会标为失效。
-        """,
-        "accepted rewrite with downstream impact must list exact chapter numbers ascending by index"
-    )
-
-    let acceptedNoImpact = V2DeskRewriteConfirmation.message(isAccepted: true, affected: [], previewUnavailable: false)
-    try expect(
-        acceptedNoImpact == """
-        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
-        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
-        """,
-        "accepted rewrite with a confirmed-empty impact must omit the fourth sentence entirely"
-    )
-
-    let unaccepted = V2DeskRewriteConfirmation.message(isAccepted: false, affected: [], previewUnavailable: false)
-    try expect(
-        unaccepted == """
-        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
-        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
-        """,
-        "an unaccepted draft has no acceptance to lose, so the reopen sentence must not appear"
-    )
-
-    let previewFailed = V2DeskRewriteConfirmation.message(isAccepted: true, affected: [], previewUnavailable: true)
-    try expect(
-        previewFailed == """
-        这一章会回到可编辑状态，本章已有的旧归档资料会失效。
-        本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。
-        新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。
-        没能取到影响范围；这一章之后的旧归档资料可能失效。
-        """,
-        "a failed preview must fall back to a conservative warning instead of silently claiming no impact"
-    )
-
-    try expect(V2DeskDeleteConfirmation.title == "删除这一章？", "delete confirmation must keep its exact dialog title")
-    try expect(
-        V2DeskDeleteConfirmation.message == "这一章的正文、本章意图、标题、人物卡关联、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。",
-        "delete confirmation body must state everything it destroys and that it cannot be undone"
-    )
+    try expect(V2DeskRewriteConfirmation.title == "重新生成正文？", "the confirmation must name the regeneration")
+    try expect(V2DeskRewriteConfirmation.message.contains("通过程序校验后替换") && V2DeskRewriteConfirmation.message.contains("保留原稿"),
+               "a confirmed replacement keeps the old body through validation, cancellation and failure")
 }
 
 private func testV2DeskReopenConfirmationMessageCombinations() throws {
-    try expect(V2DeskReopenConfirmation.title == "重新编辑这一章？", "reopen confirmation must keep its exact dialog title")
-
-    let affected = [
-        RewriteImpactChapter(id: "chapter-6", index: 6, title: "第六章"),
-        RewriteImpactChapter(id: "chapter-4", index: 4, title: "第四章"),
-    ]
-    try expect(
-        V2DeskReopenConfirmation.message(affected: affected, previewUnavailable: false) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
-        第 4、6 章的旧归档资料会标为失效。
-        """,
-        "reopen with downstream impact must list exact chapter numbers ascending by index"
-    )
-
-    try expect(
-        V2DeskReopenConfirmation.message(affected: [], previewUnavailable: false) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
-        """,
-        "a confirmed-empty impact must not append any cascade sentence"
-    )
-
-    try expect(
-        V2DeskReopenConfirmation.message(affected: [], previewUnavailable: true) == """
-        正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。
-        没能取到影响范围；这一章之后的旧归档资料可能失效。
-        """,
-        "a failed preview must fall back to the conservative warning rather than imply no impact"
-    )
-
-    // Reopen and rewrite trigger the identical server-side cascade, so they
-    // must report it with the identical sentence. Comparing the two messages'
-    // last lines is what keeps a future edit to one from silently diverging.
-    for previewUnavailable in [true, false] {
-        for impact in [affected, []] {
-            let rewrite = V2DeskRewriteConfirmation.message(
-                isAccepted: true,
-                affected: impact,
-                previewUnavailable: previewUnavailable
-            )
-            let reopen = V2DeskReopenConfirmation.message(
-                affected: impact,
-                previewUnavailable: previewUnavailable
-            )
-            let expectsCascade = !impact.isEmpty || previewUnavailable
-            try expect(
-                (rewrite.split(separator: "\n").count == 4) == expectsCascade,
-                "rewrite copy must carry the cascade sentence exactly when there is impact to report"
-            )
-            guard expectsCascade else { continue }
-            try expect(
-                rewrite.split(separator: "\n").last == reopen.split(separator: "\n").last,
-                "reopen and rewrite must describe the same cascade with the same sentence"
-            )
-        }
-    }
+    let last = V2DeskReopenConfirmation.message(hasLaterChapters: false)
+    let earlier = V2DeskReopenConfirmation.message(hasLaterChapters: true)
+    try expect(last == "保留正文并恢复为草稿。", "last-chapter reopen must describe the local change")
+    try expect(earlier.hasPrefix(last) && earlier.contains("后续章节的背景可能需要更新"), "earlier reopen must explain downstream background changes")
 }
 
 private func testReasonOnlyCheckerIssuesRemainDecodable() throws {
@@ -1930,15 +1514,11 @@ private func testTaskMonitoringNoticeIdentityAndBackoff() throws {
     try expect(ChapterTaskPollingPolicy.retryDelayNanoseconds(afterConsecutiveFailures: 4) == nil, "polling must stop after its bounded retry budget")
 }
 
-private func testAcceptanceAndExtractionPendingPresentation() throws {
+private func testAcceptancePendingPresentation() throws {
     let chapter = try makeChapter()
     let accepting = V2DeskPresentation.make(makeV2DeskSource(chapter: chapter, writingPhase: .accepting))
     try expect(accepting.primaryAction == .none, "an accept acknowledgement must not offer a duplicate accept")
     try expect(accepting.taskBanner?.kind == .accepting && accepting.taskBanner?.text == "正在确认接受正文", "accepting must name the accept acknowledgement rather than archive work")
-
-    let extracting = V2DeskPresentation.make(makeV2DeskSource(chapter: chapter, writingPhase: .extracting))
-    try expect(extracting.primaryAction == .none, "an active archive retry must not expose a second retry")
-    try expect(extracting.taskBanner == nil, "an old Extractor job must not introduce a current workflow step")
 
     let unknownAccept = V2DeskPresentation.make(makeV2DeskSource(
         chapter: chapter,
@@ -1952,8 +1532,8 @@ private func testAcceptanceAndExtractionPendingPresentation() throws {
 private func testLengthOnlyPreflightRequiresExplicitAcceptance() throws {
     let lengthOnly = [Violation(code: "minimum_length", message: "正文 3 字，少于最低要求 4000 字", names: nil, currentChars: 3)]
     try expect(ChapterPreflightOverridePolicy.permitsExplicitAcceptance(lengthOnly), "only a server-approved length preflight may offer explicit acceptance")
-    let withCharacter = lengthOnly + [Violation(code: "unselected_character", message: "正文含未选人物", names: ["林夕"], currentChars: nil)]
-    try expect(!ChapterPreflightOverridePolicy.permitsExplicitAcceptance(withCharacter), "a character attribution failure must never be overridable")
+    let withEmptyBody = lengthOnly + [Violation(code: "empty_body", message: "正文为空", names: nil, currentChars: 0)]
+    try expect(!ChapterPreflightOverridePolicy.permitsExplicitAcceptance(withEmptyBody), "an empty manuscript must never be overridable")
     let snapshot = V2DeskPresentation.make(makeV2DeskSource(
         chapter: try makeChapter(),
         preflightAcceptanceMessage: "接受前的程序校验未通过：正文 3 字，少于最低要求 4000 字"
@@ -1978,57 +1558,6 @@ private func testUnknownInterruptedStageDoesNotGuessWriter() throws {
     ))
     try expect(snapshot.primaryAction == .refreshTaskStatus, "an unknown interrupted phase must offer status refresh, not rewrite")
     try expect(snapshot.taskBanner?.text == "任务中断，尚不清楚停在哪一步", "an unknown interrupted phase must stay explicitly unknown")
-}
-
-private func testChapterRewriteOutcomeSeparatesPartialFailureFromNoOp() throws {
-    let chapter = try makeChapter(status: "writing")
-
-    try expect(
-        ChapterRewriteOutcome.succeeded(chapter).chapter == chapter,
-        "a successful rewrite must hand the server chapter back to the caller"
-    )
-    try expect(
-        ChapterRewriteOutcome.notStarted.chapter == nil
-            && ChapterRewriteOutcome.reopenedButGenerateFailed.chapter == nil,
-        "only a started write job carries a chapter"
-    )
-
-    // The whole reason this is not `Chapter?`: a reopen that landed has
-    // already voided this chapter's archive and cascaded downstream, so the
-    // visible chapter list is stale even though no new prose is coming.
-    try expect(
-        ChapterRewriteOutcome.reopenedButGenerateFailed.requiresChapterListRefresh,
-        "a reopen that already invalidated archives must still force a chapter list refresh"
-    )
-    try expect(
-        ChapterRewriteOutcome.succeeded(chapter).requiresChapterListRefresh,
-        "a started rewrite changed this chapter's own row and must refresh the list"
-    )
-    try expect(
-        !ChapterRewriteOutcome.notStarted.requiresChapterListRefresh,
-        "nothing was changed on the server, so nothing needs refreshing"
-    )
-
-    try expect(
-        ChapterRewriteOutcome.notStarted != ChapterRewriteOutcome.reopenedButGenerateFailed,
-        "the two failure states must stay distinguishable — collapsing them is the defect this type exists to prevent"
-    )
-}
-
-private func testRewriteImpactPreviewDecodesSnakeCase() throws {
-    let data = try JSONSerialization.data(withJSONObject: [
-        "chapter_id": "chapter-3",
-        "index": 3,
-        "affected_chapters": [
-            ["id": "chapter-4", "index": 4, "title": "第四章"],
-            ["id": "chapter-6", "index": 6, "title": "第六章"],
-        ],
-    ])
-    let preview = try JSONDecoder().decode(RewriteImpactPreview.self, from: data)
-    try expect(preview.chapterId == "chapter-3", "rewrite preview chapter id must decode from its snake_case wire key")
-    try expect(preview.index == 3, "rewrite preview index must decode")
-    try expect(preview.affectedChapters.map(\.index) == [4, 6], "affected chapters must decode in the order the server returned them")
-    try expect(preview.affectedChapters.first?.title == "第四章", "affected chapter title must decode")
 }
 
 private func testBookModelSettingsDraftCapabilitiesAndPayload() throws {
@@ -2071,7 +1600,7 @@ private func testBookModelSettingsDraftCapabilitiesAndPayload() throws {
     let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(draft.payload!)) as! [String: Any]
     try expect(encoded["temperature"] is NSNull && encoded["effective_thinking_enabled"] == nil, "model-default temperature must remain null, with no response-only fields")
 
-    for role in ["extractor", "inspiration_creator"] {
+    for role in ["inspiration_creator"] {
         var bounded = BookModelSettingsDraft(role: role)
         bounded.selectProfile("deep", profiles: profiles, row: nil)
         bounded.effort = "max"
@@ -2115,15 +1644,6 @@ private func testBookModelSettingsDraftCapabilitiesAndPayload() throws {
 }
 
 private func testBuild75ContinuityAndQualityPriority() throws {
-    let legacy = try JSONDecoder().decode(ChapterArchive.self, from: Data(#"{"status":"complete","summary":"旧摘要","facts":[]}"#.utf8))
-    try expect(legacy.contractVersion == nil && legacy.continuity == nil, "old archives must remain readable without invented classifications")
-    let archive = try JSONDecoder().decode(ChapterArchive.self, from: Data(#"{"status":"complete","contract_version":"archive-v2.2","continuity":{"completed_fact_refs":["f1"],"known_fact_refs":["f1"],"last_landing_fact_refs":[],"open_fact_refs":[]},"facts":[{"id":"f1","type":"event","importance":3,"text":"小舟已经抵岸。","participant_ids":[],"start_id":"s1","end_id":"s1"}]}"#.utf8))
-    try expect(archive.continuity?.completedFactRefs == ["f1"] && archive.continuity?.knownFactRefs == ["f1"], "new continuity must preserve shared fact references")
-    let oldMemory = try JSONDecoder().decode(MemoryContext.self, from: Data(#"{"memory_brief":[]}"#.utf8))
-    try expect(oldMemory.previousChapterContext == nil, "legacy memory must not invent a previous chapter")
-    let memory = try JSONDecoder().decode(MemoryContext.self, from: Data(#"{"previous_chapter_context":{"chapter_id":"c1","chapter_index":1,"mode":"v2","contract_version":"archive-v2.2","sources":[{"id":"history:previous:c1:fact:0","text":"小舟已经抵岸。","kind":"fact","labels":["已发生起点","已知事实"],"participant_ids":["p1","p2"]}],"previous_ending":"两人走上码头。"}}"#.utf8))
-    try expect(memory.previousChapterContext?.sources.first?.participantIDs == ["p1", "p2"], "continuity must preserve both participants and exact original text")
-    try expect(memory.previousChapterContext?.sources.first?.text == "小舟已经抵岸。", "client must not rewrite source text")
     for (kind, label) in [("continuity_repeated_progress", "重复推进"), ("continuity_known_reset", "已知信息倒退"), ("continuity_timeline_conflict", "时间承接冲突"), ("required_order_conflict", "指定顺序冲突"), ("older_kind", "older_kind")] {
         try expect(CheckerIssue.label(for: kind) == label, "checker labels must support new and unknown kinds")
     }
@@ -2161,15 +1681,49 @@ private func testV2ActionNetworkPolicyKeepsSettingsLocal() throws {
     try expect(V2DeskPrimaryAction.refreshTaskStatus.requiresNetwork, "task refresh requires a server request")
 }
 
+private func testParagraphDeletionPreservesSourceFormatting() throws {
+    let original = "　首段\r\n重复\n\n重复\r\n末段  "
+    let edit = V31DraftEdit(chapterID: "chapter-a", editorID: UUID(), localRevision: 1, originalText: original)
+    try expect(edit.paragraphs.map(\.id) == [0, 1, 3, 4], "identical paragraphs must have distinct IDs and blank lines must not be selectable")
+    try expect(edit.removingParagraphs([1, 4]) == "　首段\r\n\n重复", "selection must retain author spacing and existing line breaks")
+    try expect(edit.removingParagraphs([0, 1, 3, 4]) == nil, "deleting every paragraph must leave the manuscript untouched")
+    try expect(edit.removingParagraphs([9]) == nil && edit.removingParagraphs([]) == nil, "stale and empty selections must not edit the manuscript")
+}
+
+@MainActor
+private func testReadingPreferencesAndRevisionBoundPosition() throws {
+    let suite = "ictw.client-reading-tests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else {
+        throw TestFailure.assertion("unable to create isolated reading preferences")
+    }
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let reading = V31ReadingStore(defaults: defaults)
+    try expect(reading.theme == .warm && reading.lineSpacing == .standard && reading.fontSize == 21, "reading uses the prototype defaults")
+    reading.theme = .night
+    reading.lineSpacing = .relaxed
+    reading.fontSize = 31
+    reading.updatePosition(0.62, bookID: "book-a", chapterID: "chapter-a", text: "同一篇正文")
+    reading.updatePosition(0.8, bookID: "book-b", chapterID: "chapter-a", text: "另一部作品")
+    reading.updatePosition(.nan, bookID: "book-a", chapterID: "chapter-a", text: "同一篇正文")
+    reading.markOpened(bookID: "book-a", chapterID: "chapter-b")
+    let restored = V31ReadingStore(defaults: defaults)
+    try expect(restored.theme == .night && restored.lineSpacing == .relaxed && restored.fontSize == 30, "reading preferences must survive a fresh store")
+    try expect(restored.lastChapterID(bookID: "book-a") == "chapter-b", "an empty chapter can be the resume destination")
+    try expect(restored.position(bookID: "book-a", chapterID: "chapter-a", text: "同一篇正文") == 0.62, "positions must survive reopening and stay isolated by book")
+    try expect(restored.position(bookID: "book-a", chapterID: "chapter-a", text: "重新生成的正文") == 0, "replaced prose must open at the beginning")
+}
+
 @main
 private struct ClientStateTestRunner {
     @MainActor
     static func main() throws {
+        try testParagraphDeletionPreservesSourceFormatting()
+        try testReadingPreferencesAndRevisionBoundPosition()
         try testBuild75ContinuityAndQualityPriority()
         try testV2ActionNetworkPolicyKeepsSettingsLocal()
         try testBookModelSettingsDraftCapabilitiesAndPayload()
         try testProtocolErrorReasonsRemainVisible()
-        try testLegacySynopsisDecodesAsCanonicalSummary()
+        try testLegacyChapterDropsRetiredMemory()
         try testConnectionDefaultMigrationPreservesCustomEndpoint()
         try testAPIEndpointBearerAndStructuredConfigurationError()
         try testRevisionAndSearchContractsDecode()
@@ -2180,6 +1734,7 @@ private struct ClientStateTestRunner {
         try testLocalDraftRoundTripPreservesAuthorInputs()
         try testOfflineSnapshotCacheKeepsResourcesSeparate()
         try testSyncCacheReportsWriteFailure()
+        try testRetiredCacheProjectionMigration()
         try testInspirationResponseAndEmptySnapshotRequestDecode()
         try testInspirationSnapshotStalenessAppendAndUndo()
         try testInspirationErrorsUseAuthorFacingCopy()
@@ -2194,18 +1749,13 @@ private struct ClientStateTestRunner {
         try testNewerLocalInputsDiscardServerTerminal()
         try testCachedFailureRestoresSafeDetails()
         try testCachedFailureInvalidatesOnAnyInputChangeOrFinalization()
-        try testV16ContextAndCheckerDecode()
         try testRejectedCandidateKeepsSpecificCheckerReasonsSeparate()
-        try testExtractorFailureKeepsSpecificBackendRule()
-        try testCheckerOverrideSurvivesExtractorFailure()
-        try testExtractorStateSalvageWarningDecodesOnSuccessfulCompletion()
         try testDraftReadyDoesNotPretendCheckerPassed()
         try testLateRefreshCannotOverwriteLocalCharacterEdit()
         try testFailedRegenerationKeepsVisibleDraftActions()
         try testLocalDraftPersistsOnlyAtTransitionBoundaries()
-        try testV193ArchiveAndBookPersonaDecode()
+        try testOldLibraryModelsAndBookPersonaDecode()
         try testCheckedSnapshotAndExportComposer()
-        try testArchiveRailUsesHealthNotSchema()
         try testFinalizedChapterEditingPolicy()
         try testBookPersonaResponseCannotCrossBook()
         try testV2DeskUsesFixedFourFacesAndOnePrimaryAction()
@@ -2213,12 +1763,10 @@ private struct ClientStateTestRunner {
         try testV2DeskCheckerRecoveryKeepsTheCorrectActionAndCopy()
         try testV2DeskCheckerCurrentStaleAndUnavailableStates()
         try testAcceptanceFailureNeverRetriesGeneration()
-        try testAcceptanceAndExtractionPendingPresentation()
+        try testAcceptancePendingPresentation()
         try testLengthOnlyPreflightRequiresExplicitAcceptance()
         try testUnknownInterruptedStageDoesNotGuessWriter()
-        try testV2DeskAcceptedArchiveIsolationAndAttention()
-        try testV220ArchiveReadModelKeepsUsableFactsAndUnknownStateVisible()
-        try testV220VisibleCheckerEvidenceAndIdentityDecode()
+        try testVisibleCheckerEvidenceIgnoresRetiredIdentityData()
         try testV2DeskReadingOrderSeparatesNavigationFromCreation()
         try testV2DeskLocalSaveConnectionAndModelConfiguration()
         try testV2DeskChapterPositionIsLastChapter()
@@ -2226,8 +1774,6 @@ private struct ClientStateTestRunner {
         try testV2DeskChapterCommandsDoNotAffectPrimaryAction()
         try testV2DeskRewriteConfirmationMessageCombinations()
         try testV2DeskReopenConfirmationMessageCombinations()
-        try testChapterRewriteOutcomeSeparatesPartialFailureFromNoOp()
-        try testRewriteImpactPreviewDecodesSnakeCase()
         try runV202NoticeLifecycleTests()
         print("Client state tests passed")
     }

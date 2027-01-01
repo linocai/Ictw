@@ -6,8 +6,6 @@ struct Book: Codable, Identifiable, Hashable, Sendable {
     var worldSetting: String
     var chapterCount: Int
     var characterCount: Int
-    var archivePendingCount: Int
-    var archiveAttentionCount: Int
     var updatedAt: String
     /// Server-issued monotonic write baseline. `0` is reserved for a response
     /// from a pre-v2.1 backend during the rolling Backend-first upgrade.
@@ -18,8 +16,6 @@ struct Book: Codable, Identifiable, Hashable, Sendable {
         case worldSetting = "world_setting"
         case chapterCount = "chapter_count"
         case characterCount = "character_count"
-        case archivePendingCount = "archive_pending_count"
-        case archiveAttentionCount = "archive_attention_count"
         case updatedAt = "updated_at"
         case contentRevision = "content_revision"
     }
@@ -31,8 +27,6 @@ struct Book: Codable, Identifiable, Hashable, Sendable {
         worldSetting = try container.decodeIfPresent(String.self, forKey: .worldSetting) ?? ""
         chapterCount = try container.decodeIfPresent(Int.self, forKey: .chapterCount) ?? 0
         characterCount = try container.decodeIfPresent(Int.self, forKey: .characterCount) ?? 0
-        archivePendingCount = try container.decodeIfPresent(Int.self, forKey: .archivePendingCount) ?? 0
-        archiveAttentionCount = try container.decodeIfPresent(Int.self, forKey: .archiveAttentionCount) ?? 0
         updatedAt = try container.decode(String.self, forKey: .updatedAt)
         contentRevision = try container.decodeIfPresent(Int.self, forKey: .contentRevision) ?? 0
     }
@@ -49,9 +43,22 @@ struct SearchResult: Codable, Identifiable, Hashable, Sendable {
     var characterId: String?
     var title: String
     var snippet: String?
+    var field: String?
+    var fieldLabel: String {
+        switch field ?? resultType {
+        case "book_title", "book": "书名"
+        case "chapter_title", "chapter": "章节"
+        case "bible": "Bible"
+        case "body": "正文"
+        case "character": "人物卡"
+        case "worldview": "世界观"
+        case "author_note": "作者备注"
+        default: "搜索结果"
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, snippet
+        case id, title, snippet, field
         case resultType = "result_type"
         case bookId = "book_id"
         case chapterId = "chapter_id"
@@ -122,8 +129,6 @@ struct Character: Codable, Identifiable, Hashable, Sendable {
     var name: String
     var role: String
     var fixedProfile: String
-    var dynamicFields: [String: JSONValue]
-    var dynamicFieldsUpdatedChapterIndex: Int?
     var events: [CharacterEvent]
     var contentRevision: Int = 0
 
@@ -131,8 +136,6 @@ struct Character: Codable, Identifiable, Hashable, Sendable {
         case id, name, role, events
         case bookId = "book_id"
         case fixedProfile = "fixed_profile"
-        case dynamicFields = "dynamic_fields"
-        case dynamicFieldsUpdatedChapterIndex = "dynamic_fields_updated_chapter_index"
         case contentRevision = "content_revision"
     }
 
@@ -143,9 +146,7 @@ struct Character: Codable, Identifiable, Hashable, Sendable {
         name = try container.decode(String.self, forKey: .name)
         role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
         fixedProfile = try container.decodeIfPresent(String.self, forKey: .fixedProfile) ?? ""
-        dynamicFields = try container.decodeIfPresent([String: JSONValue].self, forKey: .dynamicFields) ?? [:]
-        dynamicFieldsUpdatedChapterIndex = try container.decodeIfPresent(Int.self, forKey: .dynamicFieldsUpdatedChapterIndex)
-        events = try container.decodeIfPresent([CharacterEvent].self, forKey: .events) ?? []
+        events = [] // Discard retired projections even when opening a 3.0 offline cache.
         contentRevision = try container.decodeIfPresent(Int.self, forKey: .contentRevision) ?? 0
     }
 }

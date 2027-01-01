@@ -95,37 +95,26 @@ enum MacExportSaver {
         await exportComposed(book: book, session: session, bookshelf: bookshelf, editor: editor, scope: .all, currentChapterID: nil, format: .plainText, includeWorld: true, includeCharacters: true, separateChapters: false)
     }
 
-    /// 导出 Extractor 记忆（大事记/摘要/人物动态字段与故事线），同一存盘通道。
     @MainActor
-    static func exportMemories(_ book: Book, session: AppSession) async {
-        await export(book, session: session, path: "memories/export.txt", suffix: "·记忆", panelTitle: "导出记忆")
-    }
-
-    @MainActor
-    private static func export(_ book: Book, session: AppSession, path: String, suffix: String, panelTitle: String) async {
+    static func exportSupplement(
+        book: Book, session: AppSession, bookshelf: BookshelfStore, editor: ChapterEditorStore,
+        content: ExportContent
+    ) async -> Bool {
         do {
-            let data = try await session.api.rawRequest("/books/\(book.id)/\(path)")
-            let suggested = "\(book.title.isEmpty ? "LinoI书稿" : book.title)\(suffix).txt"
-            save(data: data, suggestedName: suggested, session: session, panelTitle: panelTitle)
+            try V2ExportDraftGuard.persist(editor.persistLocalDraftIfNeeded)
+            let selection: ExportSelection = content == .settings ? .settings :
+                .prose(scope: .all, currentChapterID: nil, includeWorldview: false, includeCharacters: false)
+            let receipt = try bookshelf.prepareExport(bookID: book.id, selection: selection)
+            guard let data = await bookshelf.exportData(book, selection: selection) else { return false }
+            try V2ExportDraftGuard.persist(editor.persistLocalDraftIfNeeded)
+            try bookshelf.validateExport(receipt)
+            return save(files: [try content.supplement(from: data)], session: session, panelTitle: content.label) {
+                try V2ExportDraftGuard.persist(editor.persistLocalDraftIfNeeded)
+                try bookshelf.validateExport(receipt)
+            }
         } catch {
             session.notices.publish(error)
-        }
-    }
-
-    @MainActor
-    private static func save(data: Data, suggestedName: String, session: AppSession, panelTitle: String) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = suggestedName
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        panel.allowedContentTypes = [.plainText]
-        panel.title = panelTitle
-        panel.prompt = "导出"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try data.write(to: url, options: .atomic)
-        } catch {
-            session.notices.publish("写入文件失败：\(error.localizedDescription)")
+            return false
         }
     }
 

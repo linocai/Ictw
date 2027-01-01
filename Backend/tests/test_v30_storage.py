@@ -8,13 +8,10 @@ import pytest
 from sqlalchemy import select
 
 import app.db as database
-from app.llm.factory import get_extractor_client
 from app.main import recover_interrupted_chapters
 from app.models import Book, BookAgentModelBinding, BookAgentPersona, Chapter, ChapterCharacter, Character, JobRun
-from app.services.archive_v2 import archive_health_summaries, archive_read_model
 from app.services.inspiration_context import build_inspiration_context
 from app.services.project_packages import (
-    ProjectPackageError, _read_project_package, _validated_records,
     export_project_package, import_project_package,
 )
 from app.services.write_ownership import invalidate_writer_inputs
@@ -25,35 +22,26 @@ def test_direct_finalization_roundtrip_and_inspiration(client):
         book = Book(title="fixture")
         db.add(book)
         db.flush()
-        rows = [Chapter(book_id=book.id, index=i, status="finalized", archive_status="direct",
-                        draft_text=f"direct-{i} "+ "甲" * 4100) for i in (1, 2, 5)]
+        rows = [Chapter(book_id=book.id, index=i, status="finalized",
+                        draft_text="甲" * 4100 + f"合成定稿尾声-{i}") for i in (1, 2, 5)]
         current = Chapter(book_id=book.id, index=4, draft_text="exclude-current")
         db.add_all(rows + [current, Chapter(book_id=book.id, index=3, draft_text="exclude-draft")])
         db.commit()
         context = build_inspiration_context(db, current, title="", bible="", pacing_boundary="",
                                             selected_character_ids=[])
-        assert context.mode == "continuation"
+        assert "承接模式" in context.user_message
         assert set(context.source_chapter_indexes.values()) == {1, 2}
-        assert "direct-1" in context.user_message and "direct-2" in context.user_message
-        assert "direct-5" not in context.user_message and "exclude-" not in context.user_message
+        assert "合成定稿尾声-1" in context.user_message and "合成定稿尾声-2" in context.user_message
+        assert "合成定稿尾声-5" not in context.user_message and "exclude-" not in context.user_message
         package = export_project_package(db, book)
         with zipfile.ZipFile(io.BytesIO(package)) as z:
-            assert json.loads(z.read("manifest.json"))["format_version"] == 5
+            assert json.loads(z.read("manifest.json"))["format_version"] == 6
         copy, warnings = import_project_package(db, package)
         assert not warnings
         db.flush()
         restored = list(db.scalars(select(Chapter).where(Chapter.book_id == copy.id,
                             Chapter.status == "finalized").order_by(Chapter.index)))
-        health = archive_health_summaries(db, restored)
-        assert [r.draft_text for r in restored] == [r.draft_text for r in rows]
-        for r in restored:
-            assert r.archive_status == health[r.id]["archive_status"] == "direct"
-            assert not health[r.id]["archive_can_retry"]
-            assert not archive_read_model(db, r)["can_retry"]
-        records = _read_project_package(package)
-        records["chapters.json"][0]["status"] = "draft"
-        with pytest.raises(ProjectPackageError, match="direct"):
-            _validated_records(records)
+        assert [row.draft_text for row in restored] == [row.draft_text for row in rows]
 
 
 def test_deleting_linked_character_preserves_direct_finalization(client, auth_headers):
@@ -69,16 +57,12 @@ def test_deleting_linked_character_preserves_direct_finalization(client, auth_he
         character_revision = character.content_revision
         chapter_revisions = [(first.id, first.content_revision), (second.id, second.content_revision)]
 
-    def forbidden_extractor():
-        pytest.fail("Directly accepted prose must not be sent to Extractor")
-
-    client.app.dependency_overrides[get_extractor_client] = forbidden_extractor
     finalized = []
     for chapter_id, revision in chapter_revisions:
         result = client.post(f"/api/v1/chapters/{chapter_id}/v3/accept",
                              headers={**auth_headers, "If-Match": str(revision)},
                              json={"override_checker": True, "allow_short_draft": True}).raise_for_status().json()
-        assert result["chapter"]["archive"]["status"] == "direct"
+        assert result["chapter"]["status"] == "finalized"
         finalized.append(result["chapter"])
     accepted = finalized[0]
 
@@ -96,13 +80,12 @@ def test_deleting_linked_character_preserves_direct_finalization(client, auth_he
     assert deletion.status_code == 204
     chapter_url = f"/api/v1/chapters/{accepted['id']}"
     chapter = client.get(chapter_url, headers=auth_headers).raise_for_status().json()
-    assert (chapter["status"], chapter["archive"]["status"], chapter["draft_text"]) == ("finalized", "direct", body)
+    assert (chapter["status"], chapter["draft_text"]) == ("finalized", body)
     assert chapter["character_links"] == []
     assert chapter["content_revision"] == accepted["content_revision"] + 1
     legacy = client.post(f"{chapter_url}/archive/retry",
                          headers={**auth_headers, "If-Match": str(chapter["content_revision"])})
-    assert legacy.status_code == 409
-    assert legacy.json()["detail"]["code"] == "archive_not_applicable"
+    assert legacy.status_code == 404
 
     with database.SessionLocal() as db:
         assert db.get(Chapter, accepted["id"]).write_generation == generation + 1
@@ -112,13 +95,13 @@ def test_deleting_linked_character_preserves_direct_finalization(client, auth_he
         assert not warnings
         db.flush()
         chapters = db.scalars(select(Chapter).where(Chapter.book_id == restored.id).order_by(Chapter.index)).all()
-        assert [(row.index, row.status, row.archive_status) for row in chapters[:2]] == [
-            (1, "finalized", "direct"), (2, "finalized", "direct"),
+        assert [(row.index, row.status) for row in chapters[:2]] == [
+            (1, "finalized"), (2, "finalized"),
         ]
         assert chapters[0].draft_text == body and not chapters[0].character_links
         context = build_inspiration_context(db, chapters[2], title="", bible="", pacing_boundary="",
                                             selected_character_ids=[])
-        assert context.mode == "continuation"
+        assert "承接模式" in context.user_message
         assert set(context.source_chapter_indexes.values()) == {1, 2}
         assert body in context.user_message
 
@@ -152,7 +135,7 @@ def test_restart_keeps_visible_manuscript(client, kind, phase):
         assert job.phase == "cancelled"
 
 
-def test_reader_settings_alone_require_project_format_5(client):
+def test_reader_settings_round_trip_in_project_format_6(client):
     with database.SessionLocal() as db:
         book = Book(title="fixture")
         db.add(book)
@@ -165,7 +148,7 @@ def test_reader_settings_alone_require_project_format_5(client):
         db.flush()
         package = export_project_package(db, book)
         with zipfile.ZipFile(io.BytesIO(package)) as z:
-            assert json.loads(z.read("manifest.json"))["format_version"] == 5
+            assert json.loads(z.read("manifest.json"))["format_version"] == 6
         restored, warnings = import_project_package(db, package)
         assert not warnings
         db.flush()

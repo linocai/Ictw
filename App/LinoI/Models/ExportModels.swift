@@ -35,8 +35,9 @@ struct BookExportChapter: Codable, Hashable, Sendable {
     var index: Int
     var title: String
     var draftText: String
+    var userPrompt: String?
     var status: String
-    enum CodingKeys: String, CodingKey { case id, index, title, status; case draftText = "draft_text" }
+    enum CodingKeys: String, CodingKey { case id, index, title, status; case draftText = "draft_text"; case userPrompt = "user_prompt" }
 }
 
 struct BookExportCharacter: Codable, Hashable, Sendable {
@@ -81,7 +82,6 @@ struct ExportFile: Hashable, Sendable {
 }
 
 /// Pure composer deliberately consumes only chapter prose and fixed book data;
-/// Extractor memory remains exported through its separate legacy endpoint.
 enum ExportComposer {
     static func chapters(for scope: ExportScope, chapters: [Chapter], currentID: String?) -> [Chapter] {
         switch scope {
@@ -164,5 +164,50 @@ enum ExportComposer {
 
     private static func safeFilename(_ name: String) -> String {
         name.replacingOccurrences(of: "/", with: "-")
+    }
+}
+
+enum ExportContent: String, CaseIterable, Identifiable, Sendable {
+    case prose, bibles, settings
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .prose: "正文"
+        case .bibles: "各章 Bible"
+        case .settings: "人物卡与世界观"
+        }
+    }
+
+    enum Failure: LocalizedError {
+        case missingBibles, empty
+        var errorDescription: String? {
+            switch self {
+            case .missingBibles: "服务器没有提供完整的 Bible，请更新服务端后重试。"
+            case .empty: "所选范围没有可导出的内容。"
+            }
+        }
+    }
+
+    func supplement(from data: BookExportData) throws -> ExportFile {
+        var sections: [String] = []
+        switch self {
+        case .bibles:
+            for chapter in data.chapters.sorted(by: { $0.index < $1.index }) {
+                guard let bible = chapter.userPrompt else { throw Failure.missingBibles }
+                sections.append("第 \(chapter.index) 章 \(chapter.title)\n\n\(bible)")
+            }
+        case .settings:
+            sections.append("世界观\n\n\(data.worldSetting)")
+            sections.append("人物卡")
+            for person in data.characters {
+                let role = person.role.isEmpty ? "" : "（\(person.role)）"
+                sections.append("\(person.name)\(role)\n\(person.fixedProfile)")
+            }
+        case .prose: throw Failure.empty
+        }
+        guard !sections.isEmpty else { throw Failure.empty }
+        let title = data.title.isEmpty ? "未命名书籍" : data.title
+        let base = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        return ExportFile(filename: "\(base)-\(label).txt", text: ([title] + sections).joined(separator: "\n\n"))
     }
 }

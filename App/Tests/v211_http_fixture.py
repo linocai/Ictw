@@ -432,6 +432,9 @@ class Handler(BaseHTTPRequestHandler):
                 chapter = next((item for item in [STATE["character"], STATE["other_character"]] + STATE["added_characters"]
                                 if item["id"] == cid and cid not in STATE["deleted_character_ids"]), None)
             if not chapter:
+                if parts[0] == "chapters" and self.command == "GET" and not action:
+                    return self.send(options.get("missing_chapter_status", 404), {
+                        "detail": options.get("missing_chapter_detail", "chapter not found")})
                 return self.send(404, {"detail": "not found"})
             if self.command == "DELETE":
                 status = options.get("delete_status", 204)
@@ -488,6 +491,11 @@ class Handler(BaseHTTPRequestHandler):
                             "submitted_revision": 7, "current_revision": 8}}})
                     return self.send(status, {"detail": {"code": "validation_failed",
                         "message": "虚构校验拒绝了本次修改"}})
+                if parts[0] == "chapters" and chapter["status"] == "finalized" and any(
+                    key in payload and payload[key] != chapter.get(key)
+                    for key in ("title", "user_prompt", "draft_text", "character_links")
+                ):
+                    chapter["status"] = "draft_ready" if payload.get("draft_text", chapter["draft_text"]).strip() else "draft"
                 chapter.update(payload)
                 chapter["content_revision"] += 1
                 if options.get("patch_response") == "malformed":
@@ -573,11 +581,11 @@ class Handler(BaseHTTPRequestHandler):
                         "message": "Checker 模型配置不可用",
                     }})
                 mode = options.get("check_mode", "passed")
-                if mode in ("minimum_length", "unselected_character", "ambiguous_character"):
+                if mode in ("minimum_length", "empty_body"):
                     return self.send(409, {"detail": {"code": "checker_preflight_failed",
                         "message": "当前正文未通过确定性校验", "violations": [{"code": mode,
-                        "message": "正文3字，少于最低要求4000字" if mode == "minimum_length" else "人物选择需要修正",
-                        "current_chars": 3, "names": [] if mode == "minimum_length" else ["虚构人物"]}]}})
+                        "message": "正文3字，少于最低要求4000字" if mode == "minimum_length" else "正文为空",
+                        "current_chars": 3 if mode == "minimum_length" else 0}]}})
                 result = dict(verdict=mode if mode in ("suspect", "violation") else "passed",
                               issues=options.get("check_issues", []), draft_fingerprint="test-fingerprint")
                 if options.get("check_context_limitations"):
@@ -609,11 +617,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, job(chapter, "done", "check"))
             if action == "check":
                 mode = options.get("check_mode", "passed")
-                if mode in ("minimum_length", "unselected_character", "ambiguous_character"):
+                if mode in ("minimum_length", "empty_body"):
                     return self.send(409, {"detail": {"code": "checker_preflight_failed",
                         "message": "当前正文未通过确定性校验", "violations": [{"code": mode,
-                        "message": "正文3字，少于最低要求4000字" if mode == "minimum_length" else "人物选择需要修正",
-                        "current_chars": 3, "names": [] if mode == "minimum_length" else ["虚构人物"]}]}})
+                        "message": "正文3字，少于最低要求4000字" if mode == "minimum_length" else "正文为空",
+                        "current_chars": 3 if mode == "minimum_length" else 0}]}})
                 result = dict(verdict="passed", issues=[], draft_fingerprint="test-fingerprint")
                 if options.get("check_context_limitations"):
                     result["context_limitations"] = options["check_context_limitations"]
@@ -663,8 +671,8 @@ class Handler(BaseHTTPRequestHandler):
                     code = "accept_override_required" if preflight == "minimum_length" else "accept_preflight_failed"
                     return self.send(409, {"detail": {"code": code,
                         "message": "正文未通过确定性校验", "violations": [{"code": preflight,
-                        "message": "正文3字，少于最低要求4000字" if preflight == "minimum_length" else "人物选择需要修正",
-                        "current_chars": 3, "names": [] if preflight == "minimum_length" else ["虚构人物"]}]}})
+                        "message": "正文3字，少于最低要求4000字" if preflight == "minimum_length" else "正文为空",
+                        "current_chars": 3 if preflight == "minimum_length" else 0}]}})
                 if options.get("accept_short_confirmation") and not payload.get("allow_short_draft"):
                     return self.send(409, {"detail": {
                         "code": "short_draft_confirmation_required",

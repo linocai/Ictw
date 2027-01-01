@@ -31,10 +31,7 @@ def invalidate_writer_inputs(db: Session, chapters: Iterable[Chapter]) -> list[I
             chapter.status = "draft_ready" if chapter.draft_text.strip() else "draft"
         job_ids = list(db.scalars(select(JobRun.id).where(
             JobRun.chapter_id == chapter.id,
-            (JobRun.kind == "write") | (
-                JobRun.kind.in_(("reader", "check"))
-                & (JobRun.model_binding_snapshot["protocol_version"].as_string() == "production-input-v4")
-            ),
+            JobRun.kind.in_(("write", "reader", "check")),
             JobRun.phase.notin_(("done", "failed", "cancelled")),
         )).all())
         db.execute(
@@ -71,4 +68,4 @@ def cancel_local_writer_jobs(jobs: Iterable[InvalidatedWriterJob]) -> None:
     from app.services.write_jobs import write_registry
 
     for job in jobs:
-        write_registry.cancel_by_id(job.chapter_id, job.job_id, discard=True)
+        write_registry.cancel_by_id(job.chapter_id, job.job_id)

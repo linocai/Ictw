@@ -17,19 +17,20 @@ import Foundation
     init(_ results: [Bool]) { self.results = results }
     func persistLocalDraftIfNeeded() -> Bool { calls += 1; return results.isEmpty ? true : results.removeFirst() }
 }
-enum ExportSelection { case project, prose(scope: ExportScope, currentChapterID: String?, includeWorldview: Bool, includeCharacters: Bool) }
+enum ExportSelection { case project, settings, prose(scope: ExportScope, currentChapterID: String?, includeWorldview: Bool, includeCharacters: Bool) }
 struct ExportReceipt {}
-struct ExportData { var chapters = [1] }
+typealias ExportData = BookExportData
 @MainActor final class BookshelfStore {
     var requests = 0, validations = 0
     func prepareExport(bookID: String, selection: ExportSelection) throws -> ExportReceipt { ExportReceipt() }
     func validateExport(_ receipt: ExportReceipt) throws { validations += 1 }
     func exportProject(_ book: Book) async -> Data? { requests += 1; return Data("synthetic package".utf8) }
-    func exportData(_ book: Book, selection: ExportSelection) async -> ExportData? { requests += 1; return ExportData() }
+    func exportData(_ book: Book, selection: ExportSelection) async -> ExportData? { requests += 1; return ExportData(bookID: book.id, title: book.title, worldSetting: "世界",
+            chapters: [.init(id: "chapter", index: 1, title: "一", draftText: "正文", userPrompt: "原始任务", status: "draft_ready")], characters: []) }
 }
 enum V2DeskExportComposer {
-    static func chapters(for scope: ExportScope, in data: ExportData, currentID: String?) -> [Int] { data.chapters }
-    static func compose(data: ExportData, chapters: [Int], format: ExportFormat, includeWorld: Bool, includeCharacters: Bool, separateChapters: Bool) -> [ExportFile] {
+    static func chapters(for scope: ExportScope, in data: ExportData, currentID: String?) -> [BookExportChapter] { data.chapters }
+    static func compose(data: ExportData, chapters: [BookExportChapter], format: ExportFormat, includeWorld: Bool, includeCharacters: Bool, separateChapters: Bool) -> [ExportFile] {
         [ExportFile(filename: "synthetic.txt", text: "synthetic prose")]
     }
 }
@@ -79,6 +80,7 @@ struct UTType: Sendable {
     let session = AppSession(), bookshelf = BookshelfStore()
     let editor: ChapterEditorStore
     var notices: ExportNotices { session.notices }
+    var content = ExportContent.prose
     var scope = ExportScope.all, format = ExportFormat.plainText
     var includeWorld = true, includeCharacters = true, separate = false, isExporting = false, sharing = false
     var completedChapters = 0, totalChapters = 0
@@ -110,6 +112,19 @@ struct UTType: Sendable {
             let text = notices.messages.last ?? ""
             try expect(text.contains("本机草稿未能保存") && text.contains("未导出") && text.contains("复制") && text.contains("存储") && text.contains("重试"), "Every persistence failure must give its reason and a usable recovery action")
         }
+        var data = BookExportData(bookID: "book-a", title: "合成书", worldSetting: "虚构世界", chapters: [
+            .init(id: "b", index: 2, title: "乙", draftText: "正文乙", userPrompt: "后文意图", status: "draft"),
+            .init(id: "a", index: 1, title: "甲", draftText: "正文甲", userPrompt: "原样保留  \n  意图", status: "finalized")
+        ], characters: [.init(id: "c", name: "小林", role: "朋友", fixedProfile: "固定资料")])
+        let bibles = try ExportContent.bibles.supplement(from: data).text
+        try expect(bibles.contains("原样保留  \n  意图") && bibles.hasSuffix("后文意图") && !bibles.contains("正文"), "Export every Bible in order without manuscript text")
+        let profiles = try ExportContent.settings.supplement(from: data).text
+        try expect(profiles.contains("虚构世界") && profiles.contains("小林（朋友）") && profiles.contains("固定资料") && !profiles.contains("意图"), "Keep settings separate from Bible")
+        data.chapters[0].userPrompt = nil
+        do {
+            _ = try ExportContent.bibles.supplement(from: data)
+            try expect(false, "Never silently omit Bibles on an older server")
+        } catch ExportContent.Failure.missingBibles { checks += 1 }
         for stage in 1...3 {
             let results = Array(repeating: true, count: stage - 1) + [false]
             try resetOutput()

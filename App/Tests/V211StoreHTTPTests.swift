@@ -142,6 +142,11 @@ private struct V211StoreHTTPTests {
     @MainActor
     static func main() async {
         let tests: [(String, @MainActor () async throws -> Void)] = [
+            ("3.1 regeneration confirmation gates ownership and duplicate dispatch", regenerationConfirmationOwnership),
+            ("3.1 reopening preserves prose and late navigation", reopenConfirmationPreservesNavigation),
+            ("3.1 paragraph deletion and one-level undo use protected local storage", draftEditUndoAndProtection),
+            ("3.1 cross-device finalization protects cold chapter edits and both explicit resolutions", coldDraftAfterRemoteFinalization),
+            ("3.1 cross-device deletion recovers cold drafts and releases export after explicit removal", coldDraftAfterRemoteDeletion),
             ("3.0 Writer publishes checking prose and rechecks the same draft", visibleWriterChecking),
             ("3.0 Reader background opens read-only and refreshes only by request", readerBackgroundFlow),
             ("3.0 Reader settings refresh from the effective Writer without crossing books", readerBindingRefresh),
@@ -150,14 +155,10 @@ private struct V211StoreHTTPTests {
             ("3.0 accept finalizes the current revision directly", directAcceptance),
             ("Build75 quality preset writes once in the chosen scope and preserves failed settings", build75QualityPriority),
             ("Build75 continuity issues keep readable labels and visible source evidence", build75ContinuityEvidence),
-            ("Build74 real Store stops stale rewrite after reopen", build74RewriteOwnership),
-            ("Build74 real iOS coordinator revokes every rewrite continuation", build74RewriteNavigation),
-            ("Build74 owned accepted and draft rewrites still start once", build74RewriteSuccess),
             ("Build72 Checker diagnosis reaches Store notices and keeps retry authority", build72CheckerFailurePresentation),
             ("Build72 SOP HTTP request ID reaches the user without repeating accept", build72RequestFailureIdentity),
             ("Build72 unstructured SOP 5xx hides raw server body", build72UnstructuredHTTPFailure),
             ("Build71 settings late reads cannot roll back successful writes", build71SettingsReadOrdering),
-            ("Build71 deleted events revoke queued patches and stale cache reads", build71EventDeletion),
             ("Build71 queued book deletion clears cache and current context", build71QueuedDeletion),
             ("Build71 successful Writer survives offline reopening", build71OfflineWriter),
             ("Build70 late chapter refresh rejects ABA and older revisions", build70RefreshOwnership),
@@ -219,14 +220,12 @@ private struct V211StoreHTTPTests {
             ("Build65 manual verdict retains author acceptance", manualVerdictAllowsAcceptance),
             ("Build65 iOS foreground discovers cross-device checks", iosForegroundChecks),
             ("Build65 legacy visible retry flag is ignored", legacyVisibleRetryFlag),
-            ("Build65 historical archive errors are readable at every outlet", historicalArchiveErrors),
             ("Build64 obsolete remote Checker outcome clears old evidence", obsoleteRemoteCheckerClearsEvidence),
             ("Build64 remote input invalidates Checker evidence before a failed job read", remoteInputInvalidatesCheckerBeforeJobRead),
             ("F5 safe preflight reasons and override boundary", preflight),
             ("F5 accept preflight preserves explicit length-only choice", acceptPreflight),
             ("v2.2 passed short draft requires its own acceptance confirmation", shortDraftAcceptanceConfirmation),
             ("v2.2 manual Checker Job survives finalized cold loads", manualCheckerJobColdLoad),
-            ("v2.2 Extractor Job keeps visible Checker evidence after cold load", extractorJobKeepsVisibleChecker),
             ("Build62 visible recheck supersedes generation failures only", recheckAfterGenerationFailure),
             ("F6 permanent polling and manual request identities", pollingIdentity),
             ("F6 retrying observer records one error and recovers", pollingRecovery),
@@ -254,115 +253,224 @@ private struct V211StoreHTTPTests {
         exit(failures == 0 ? 0 : 1)
     }
 
-    @MainActor static func build74RewriteOwnership() async throws {
-        for change in ["same-chapter", "other-chapter", "book-ABA"] {
-            let h = try await Harness("rewrite-" + change, ["finalized": true, "reopen_response_gate": "reopen"])
-            let chapterID = h.chapters[0].id
-            let originalSession = h.editor.editingSessionID
-            let task = Task { await h.editor.rewrite() }
-            try await eventually("server committed reopen") {
-                try await fixture().chapters[chapterID]?.status == "draft_ready"
-            }
-            switch change {
-            case "same-chapter":
-                await h.load(0)
-                try check(h.editor.editingSessionID != originalSession, "same ID must have a new editor session")
-            case "other-chapter": await h.load(1)
-            case "book-ABA": h.session.currentBook = nil; h.session.currentBook = h.book
-            default: break
-            }
-            // A book round trip leaves the old editor finalized/read-only;
-            // isolate book ownership there without inventing editable input.
-            let intent = change == "book-ABA" ? h.editor.currentChapter!.userPrompt : "New visit intent: " + change
-            let draft = change == "book-ABA" ? h.editor.currentChapter!.draftText
-                : "Author manuscript typed after the original confirmation: " + change
-            h.editor.editString(\.userPrompt, value: intent)
-            h.editor.editString(\.draftText, value: draft)
-            _ = try await fixture("release", ["gate": "reopen"])
-            let outcome = await task.value
-            try check(outcome == .reopenedButGenerateFailed && outcome.requiresChapterListRefresh,
-                      "committed reopen must still require a list refresh after revocation")
-            let state = try await fixture()
-            try check(!state.requests.contains { $0.method == "PATCH" || $0.path.hasSuffix("/write") },
-                      "stale rewrite must neither save new-session input nor start Writer")
-            try check(h.editor.currentChapter?.userPrompt == intent && h.editor.currentChapter?.draftText == draft,
-                      "new edits must survive the delayed reopen response")
-            if change != "book-ABA" {
-                try check(h.editor.saveState == .unsaved, "new input must not be marked synced")
-            }
-            try check(state.chapters[chapterID]?.status == "draft_ready", "server reopen fact must not be rolled back")
-            _ = h.editor.resetBookContext()
-        }
-    }
-
-    @MainActor static func build74RewriteNavigation() async throws {
-        // Navigation-only cases deliberately keep editor identity and edits
-        // unchanged: Store's edit counter alone cannot protect these awaits.
-        for boundary in ["reopen-reentry", "reopen", "patch"] {
-            let option = boundary.hasPrefix("reopen") ? "reopen_response_gate" : "patch_response_gate"
-            let options: [String: Any] = ["finalized": true, option: "held"]
-            let h = try await Harness("navigation-" + boundary, options)
+    @MainActor static func regenerationConfirmationOwnership() async throws {
+        for leaves in [false, true] {
+            let h = try await Harness("v31-regeneration", ["patch_response_gate": "held"])
             let workspace = WorkspaceStore(session: h.session, sync: h.sync)
             await workspace.load(bookId: h.book.id)
             let summary = try JSONDecoder.lino.decode(ChapterSummary.self, from: JSONEncoder.lino.encode(h.chapters[0]))
             workspace.chapterPath = [summary]
+            h.editor.editString(\.userPrompt, value: "本章推进到码头，停在雨前。")
+            let chapter = h.editor.currentChapter!
             let actions = V2IOSChapterActionCoordinator()
-            actions.startPreview(chapterID: summary.id, bookID: h.book.id, editor: h.editor, session: h.session, workspace: workspace)
-            try await eventually("actual coordinator preview") { actions.showingRewrite }
+            actions.requestConfirmation(reopen: false, chapter: chapter, editor: h.editor, session: h.session, workspace: workspace)
+            try check(actions.showingRewrite, "existing draft must require confirmation")
+            let previewRequests = try await fixture().requests
+            try check(!previewRequests.contains { $0.path.hasSuffix("/rewrite-preview") || $0.method == "PATCH" },
+                      "opening regeneration confirmation must perform no server request")
             actions.confirm(reopen: false, editor: h.editor, session: h.session, workspace: workspace)
-            try await eventually("held " + boundary) {
-                let state = try await fixture()
-                return state.requests.contains {
-                    boundary.hasPrefix("reopen") ? $0.path.hasSuffix("/reopen")
-                        : $0.method == "PATCH"
-                }
+            actions.confirm(reopen: false, editor: h.editor, session: h.session, workspace: workspace)
+            try await eventually("confirmed PATCH in flight") { try await fixture().requests.contains { $0.method == "PATCH" } }
+            if leaves {
+                workspace.chapterPath = []
+                actions.invalidate()
+                workspace.chapterPath = [summary]
             }
-            workspace.chapterPath = []
-            actions.invalidate()
-            workspace.chapterPath = [summary]
-            var newDraft: String?
-            if boundary == "reopen-reentry" {
-                await h.load(0)
-                newDraft = "Author's new manuscript in the second editing session."
-                h.editor.editString(\.draftText, value: newDraft!)
-                h.editor.editString(\.userPrompt, value: "New session intent")
-            }
-            let listPath = "/books/" + h.book.id + "/chapters"
-            let listsBefore = try await fixture().requests.filter { $0.path == listPath }.count
             _ = try await fixture("release", ["gate": "held"])
-            try await eventually("committed reopen still refreshes the chapter list") {
-                try await fixture().requests.filter { $0.path == listPath }.count > listsBefore
-            }
+            try await eventually("confirmed PATCH returned") { !actions.busy && !h.editor.isSaving }
             let state = try await fixture()
-            try check(!state.requests.contains { $0.path.hasSuffix("/write") }, "invalidated iOS operation must not start Writer")
-            try check(state.requests.filter { $0.method == "PATCH" }.count == (boundary.hasPrefix("reopen") ? 0 : 1),
-                      "only a PATCH already dispatched before leaving may complete")
-            if let newDraft {
-                try check(h.editor.currentChapter?.draftText == newDraft && h.editor.saveState == .unsaved,
-                          "original coordinator must leave new-session manuscript untouched")
+            let writes = state.requests.filter { $0.path.hasSuffix("/write") }
+            try check(state.requests.filter { $0.method == "PATCH" }.count == 1, "repeated confirmation must save once")
+            try check(writes.count == (leaves ? 0 : 1), "only the initiating visit may start replacement")
+            try check(!state.requests.contains { $0.path.hasSuffix("/reopen") }, "generating a draft has no reopen step")
+            if let write = writes.first {
+                let body = try JSONSerialization.jsonObject(with: Data(write.bodyText.utf8)) as? [String: Any]
+                try check(body?["replace_draft"] as? Bool == true, "the old body must remain visible while a replacement is prepared")
             }
-            try check(!actions.busy, "revoked coordinator must release its lock")
+            try check(h.editor.currentChapter?.draftText == chapter.draftText, "preparing replacement must preserve the old body")
             _ = h.editor.resetBookContext()
         }
     }
 
-    @MainActor static func build74RewriteSuccess() async throws {
-        for finalized in [false, true] {
-            let h = try await Harness("owned-rewrite", ["finalized": finalized])
-            let draft = h.editor.currentChapter!.draftText
-            let outcome = await h.editor.rewrite()
-            try check(outcome.chapter != nil && outcome.requiresChapterListRefresh, "owned rewrite must start normally")
-            let state = try await fixture()
-            try check(state.requests.filter { $0.path.hasSuffix("/reopen") }.count == (finalized ? 1 : 0),
-                      "only accepted chapters reopen, exactly once")
-            try check(state.requests.filter { $0.method == "PATCH" }.count == 1, "owned rewrite saves once")
-            let writes = state.requests.filter { $0.path.hasSuffix("/write") }
-            try check(writes.count == 1, "owned rewrite starts Writer exactly once")
-            let body = try JSONSerialization.jsonObject(with: Data(writes[0].bodyText.utf8)) as! [String: Any]
-            try check(body["replace_draft"] as? Bool == true, "owned rewrite must preserve replacement semantics")
-            try check(h.editor.currentChapter?.draftText == draft, "starting Writer must not clear existing prose")
-            _ = h.editor.resetBookContext()
+    @MainActor static func reopenConfirmationPreservesNavigation() async throws {
+        let h = try await Harness("v31-reopen", ["finalized": true, "reopen_response_gate": "held"])
+        let workspace = WorkspaceStore(session: h.session, sync: h.sync)
+        await workspace.load(bookId: h.book.id)
+        let summary = try JSONDecoder.lino.decode(ChapterSummary.self, from: JSONEncoder.lino.encode(h.chapters[0]))
+        workspace.chapterPath = [summary]
+        let chapter = h.editor.currentChapter!
+        let actions = V2IOSChapterActionCoordinator()
+        var moved = false
+        actions.requestConfirmation(reopen: true, chapter: chapter, editor: h.editor, session: h.session, workspace: workspace)
+        try check(actions.showingReopen, "finalized chapter must use its own reopen confirmation")
+        actions.confirm(reopen: true, editor: h.editor, session: h.session, workspace: workspace) { moved = true }
+        try await eventually("author-authorized reopen committed") { try await fixture().chapters[chapter.id]?.status == "draft_ready" }
+        workspace.chapterPath = []
+        actions.invalidate()
+        await h.load(1)
+        h.editor.editString(\.draftText, value: "另一章的新输入。")
+        _ = try await fixture("release", ["gate": "held"])
+        try await eventually("reopen no longer running") { !actions.busy }
+        let state = try await fixture()
+        try check(state.chapters[chapter.id]?.draftText == chapter.draftText, "reopen must preserve the finalized prose")
+        try check(!moved && h.editor.currentChapter?.draftText == "另一章的新输入。", "late reopening cannot navigate to the original chapter or change the new one")
+        try check(!state.requests.contains { $0.path.hasSuffix("/write") || $0.method == "PATCH" }, "reopen alone cannot generate or save the other editor")
+        _ = h.editor.resetBookContext()
+    }
+
+    @MainActor static func draftEditUndoAndProtection() async throws {
+        let h = try await Harness("v31-paragraph-undo")
+        let original = "首段。\n重复。\n\n重复。\n末段。"
+        h.editor.editString(\.draftText, value: original)
+        _ = await h.editor.save()
+        _ = await h.editor.rerunChecker()
+        try check(h.editor.checkerAppliesToVisibleDraft, "fixture must have a current review")
+        let edit = h.editor.beginDraftEdit()!
+        try check(!h.editor.deleteDraftParagraphs(Set(edit.paragraphs.map(\.id)), basedOn: edit), "all-paragraph removal must fail")
+        try check(h.editor.deleteDraftParagraphs([1, 4], basedOn: edit), "an exact selection must commit both deletions")
+        try check(h.editor.saveState == .localDraft && h.editor.currentChapter?.draftText == "首段。\n\n重复。", "selected paragraphs must be removed and persisted locally")
+        try check(!h.editor.checkerAppliesToVisibleDraft && h.snapshot().checkerStatus == .draftChanged, "editing the visible prose must stale its previous check")
+        try check(!h.editor.applyDraftEdit("过期的全文。", basedOn: edit), "an older edit session cannot replace the newer manuscript")
+        _ = await h.editor.save()
+        try check(h.editor.undoDraftEdit() && h.editor.currentChapter?.draftText == original && !h.editor.canUndoDraftEdit,
+                  "one undo must recover the exact pre-edit manuscript after sync")
+        try check(!h.editor.checkerAppliesToVisibleDraft, "undo still requires a current server review")
+        let untouched = h.editor.beginDraftEdit()!
+        await h.load(1)
+        try check(!h.editor.applyDraftEdit("另一章不得被改写。", basedOn: untouched), "chapter switches must revoke earlier manuscript edits")
+        _ = h.editor.resetBookContext()
+    }
+
+    @MainActor static func coldDraftAfterRemoteFinalization() async throws {
+        for keepLocal in [false, true] {
+            let h = try await Harness("v31-cold-finalization", ["strict_revisions": true])
+            let original = h.chapters[0]
+            let localBody = "这段正文只存在本机。"
+            let localBible = "返回目录前未同步的 Bible。"
+            let edit = h.editor.beginDraftEdit()!
+            try check(h.editor.applyDraftEdit(localBody, basedOn: edit), "author edits must reach the local file")
+            h.editor.editString(\.userPrompt, value: localBible)
+            await h.load(1)
+            try check(h.sync.conflicts.isEmpty && h.sync.pendingMutations.isEmpty, "leaving the chapter should only persist the cold draft")
+
+            let accepted = try await h.session.api.accept(
+                chapterId: original.id, contentRevision: original.contentRevision, overrideChecker: true, allowShortDraft: true
+            )
+            guard let finalized = accepted.chapter, finalized.status == "finalized" else {
+                throw HTTPTestFailure(description: "the independent server operation did not finalize the chapter")
+            }
+            if keepLocal {
+                // The latest server cache can replace the old snapshot before
+                // the editor reopens. The original baseline must still exist.
+                h.sync.cache.saveChapter(finalized)
+                _ = try await fixture("config", ["get_status": 503])
+            }
+            let coldSync = ClientSyncStore(cache: ClientSnapshotCache(root: h.cacheRoot), notices: h.notices)
+            let coldEditor = ChapterEditorStore(session: h.session, sync: coldSync)
+            let summary = try JSONDecoder.lino.decode(ChapterSummary.self, from: JSONEncoder.lino.encode(original))
+            await coldEditor.load(summary)
+            try check(coldEditor.currentChapter == finalized, "the reader must render the authoritative finalized text and revision")
+            guard let conflict = coldSync.conflict(for: .chapter, id: original.id) else {
+                throw HTTPTestFailure(description: "a cold offline edit must become a visible conflict")
+            }
+            let diskDraft = ChapterDraftCache().load(chapterId: original.id)
+            let base = try JSONSerialization.jsonObject(with: conflict.baseSnapshot) as? [String: Any]
+            let local = try JSONSerialization.jsonObject(with: conflict.localPayload) as? [String: Any]
+            try check(diskDraft?.dirty == true && diskDraft?.baseRevision == original.contentRevision && diskDraft?.draftText == localBody,
+                      "the original durable local edit and its revision must survive opening the finalized copy")
+            try check(conflict.serverChapterIsFinalized && conflict.chapterLocalDraftText == localBody && local?["user_prompt"] as? String == localBible,
+                      "both offline author inputs must be available in the comparison")
+            try check(conflict.submittedRevision == original.contentRevision && conflict.currentRevision == finalized.contentRevision
+                && base?["draft_text"] as? String == original.draftText && base?["user_prompt"] as? String == original.userPrompt,
+                      "compare against the true original editing baseline and the observed finalized revision")
+            try check(coldSync.automaticMergeCandidate(for: conflict) == nil, "automatic merge cannot implicitly reopen a finalized chapter")
+            _ = await coldEditor.reopen()
+            let beforeDecision = try await fixture()
+            try check(beforeDecision.requests.allSatisfy { $0.method != "PATCH" && !$0.path.hasSuffix("/reopen") },
+                      "loading or trying to reopen an unresolved chapter must not write to the server")
+            let durable = ClientSyncStore(cache: ClientSnapshotCache(root: h.cacheRoot), notices: h.notices)
+            try check(durable.conflict(for: .chapter, id: original.id) == conflict, "conflict must survive another launch")
+
+            if keepLocal {
+                _ = try await fixture("config", ["get_status": 200])
+                try check(coldSync.keepLocal(conflict), "the explicit local decision can queue a conditional write")
+                let applied = await coldSync.flush(using: h.session.api)
+                let after = try await fixture()
+                let writes = after.requests.filter { $0.method == "PATCH" }
+                try check(applied.count == 1 && writes.count == 1 && writes.first?.ifMatch == "\"\(finalized.contentRevision)\"",
+                          "the resolved local choice must use exactly the revision the author compared")
+                await coldEditor.load(summary)
+                try check(coldEditor.currentChapter?.status == "draft_ready" && coldEditor.currentChapter?.draftText == localBody
+                    && coldEditor.currentChapter?.userPrompt == localBible && coldEditor.saveState == .synced,
+                          "confirmed local editing must recover both author inputs as a draft")
+            } else {
+                try check(coldSync.keepServer(conflict), "the exact finalized comparison can be confirmed")
+                coldEditor.applyServerConflictDecision(conflict)
+                _ = try await fixture("config", ["get_status": 503])
+                await coldEditor.load(summary)
+                try check(coldEditor.currentChapter == finalized && coldSync.conflicts.isEmpty && coldEditor.saveState == .synced
+                    && ChapterDraftCache().load(chapterId: original.id)?.dirty == false,
+                          "choosing the finalized server copy must retire only the compared local draft even if the next read fails")
+            }
         }
+    }
+
+    @MainActor static func coldDraftAfterRemoteDeletion() async throws {
+        let h = try await Harness("v31-cold-deletion")
+        let original = h.chapters[1]
+        let originalWorkspace = WorkspaceStore(session: h.session, sync: h.sync)
+        await originalWorkspace.load(bookId: h.book.id)
+        await h.load(1)
+        let edit = h.editor.beginDraftEdit()!
+        let localBody = "另一端删除前，本机修改后的正文。"
+        let localBible = "本机保留的剧情。"
+        let localNote = "本机保留的备注。"
+        try check(h.editor.applyDraftEdit(localBody, basedOn: edit), "local replacement must be durable")
+        h.editor.editString(\.userPrompt, value: localBible)
+        h.editor.editString(\.authorNote, value: localNote)
+        try check(h.editor.resetBookContext() && h.sync.pendingMutations.isEmpty, "leaving retains the cold chapter content without uploading it")
+        let path = "/chapters/" + original.id
+        _ = try await h.session.api.rawRequest(path, method: "DELETE", ifMatch: original.contentRevision)
+
+        let sync = ClientSyncStore(cache: ClientSnapshotCache(root: h.cacheRoot), notices: h.notices)
+        let workspace = WorkspaceStore(session: h.session, sync: sync)
+        let shelf = BookshelfStore(session: h.session, sync: sync)
+        let editor = ChapterEditorStore(session: h.session, sync: sync)
+        _ = try await fixture("config", ["chapters_list_status": 503])
+        let beforeFailedList = try await fixture().requests.count
+        await workspace.load(bookId: h.book.id)
+        let afterFailedList = try await fixture().requests.dropFirst(beforeFailedList)
+        try check(!afterFailedList.contains { $0.path == path } && !sync.cache.isDeleted(kind: .chapter, id: original.id),
+                  "a failed chapter list cannot prove chapter absence or start a deletion lookup")
+
+        _ = try await fixture("config", ["chapters_list_status": 200, "missing_chapter_status": 503])
+        await workspace.refreshChapters(bookId: h.book.id)
+        try check(!sync.cache.isDeleted(kind: .chapter, id: original.id), "a detail error cannot tombstone the omitted chapter")
+        _ = try await fixture("config", ["missing_chapter_status": 404, "missing_chapter_detail": "Not Found"])
+        await workspace.refreshChapters(bookId: h.book.id)
+        try check(!sync.cache.isDeleted(kind: .chapter, id: original.id), "an ambiguous 404 must not mark a resource deleted")
+        _ = try await fixture("config", ["missing_chapter_detail": "chapter not found"])
+        await workspace.refreshChapters(bookId: h.book.id)
+        try check(workspace.chapters.map(\.id) == [h.chapters[0].id] && sync.cache.isDeleted(kind: .chapter, id: original.id),
+                  "a complete list and resource-specific 404 must connect the cold draft to deletion recovery")
+        let cold = ClientSyncStore(cache: ClientSnapshotCache(root: h.cacheRoot), notices: h.notices)
+        guard let copy = try cold.retainedChapterDrafts().first(where: { $0.chapterID == original.id }) else {
+            throw HTTPTestFailure(description: "the original chapter's local content must be recoverable after a restart")
+        }
+        try check(copy.bookID == h.book.id && copy.chapterIndex == original.index && copy.copyText.contains(localBody)
+                  && copy.copyText.contains(localBible) && copy.copyText.contains(localNote),
+                  "the recovery path must make the original chapter source and all local inputs copyable")
+        let blockedProject = await shelf.exportProject(h.book)
+        let blockedProse = await shelf.exportData(h.book)
+        try check(blockedProject == nil && blockedProse == nil, "export should prompt recovery before omitting the retained draft")
+        try editor.removeRetainedChapterDraft(copy)
+        try check(!sync.hasRetainedChapterDrafts && sync.cache.isDeleted(kind: .chapter, id: original.id),
+                  "explicit completion removes only the local recovery file and retains the confirmed deletion")
+        let project = await shelf.exportProject(h.book)
+        let prose = await shelf.exportData(h.book)
+        try check(project != nil && prose != nil, "removing the copied draft must release both exports")
+        let writes = try await fixture().requests.filter { $0.path == path && $0.method != "GET" }
+        try check(writes.count == 1 && writes.first?.method == "DELETE", "recovery must never submit local content to the old chapter ID")
     }
 
     @MainActor static func visibleWriterChecking() async throws {
@@ -532,7 +640,7 @@ private struct V211StoreHTTPTests {
         try check(h.editor.preflightAcceptanceMessage != nil && h.editor.currentChapter?.status != "finalized",
             "a brief draft requires a separate short-draft acknowledgement")
         let accepted = await h.editor.accept(overrideChecker: true, allowShortDraft: true)
-        try check(accepted?.status == "finalized" && accepted?.archive?.status == "direct"
+        try check(accepted?.status == "finalized"
             && accepted?.draftText == original && h.editor.writingPhase == .idle && h.snapshot().taskBanner == nil,
             "accept must finalize immediately and without a legacy archive task")
         let posts = try await fixture().requests.filter { $0.method == "POST" && $0.path.contains("/chapters/") }
@@ -630,27 +738,6 @@ private struct V211StoreHTTPTests {
             try check(!accepted, "old response is rejected")
             try check(model ? agents.bookModelBindings[0].source == "book" : agents.bookPersonas[0].effectivePersona == "新保存人格", "saved settings remain visible")
         }
-    }
-
-    @MainActor static func build71EventDeletion() async throws {
-        let h = try await Harness("b71-event", ["with_event": true, "event_patch_status": 503])
-        let store = CharactersStore(session: h.session, sync: h.sync)
-        await store.load(bookId: h.book.id)
-        let event = h.character.events[0]
-        _ = await store.updateEvent(event, text: "修改事件")
-        try check(h.sync.pendingMutations.contains { $0.resourceID == event.id }, "failed update retained")
-        h.sync.markOnline()
-        let unrelatedBook = try await fixture().other_book
-        h.sync.cache.saveBooks([h.book, unrelatedBook])
-        let unrelatedRead = h.sync.cache.beginListRead(.characters(unrelatedBook.id))
-        await store.deleteEvent(event)
-        try check(h.sync.cache.saveCharacters([], bookID: unrelatedBook.id, ifCurrent: unrelatedRead), "deletion leaves unrelated reads valid")
-        try check(h.sync.cache.isDeleted(kind: .characterEvent, id: event.id), "deletion tombstone")
-        try check(!h.sync.pendingMutations.contains { $0.resourceID == event.id }, "queued patch revoked")
-        h.sync.cache.saveCharacters([h.character], bookID: h.book.id)
-        try check(h.sync.cache.characters(bookID: h.book.id)[0].events.isEmpty, "late parent snapshot cannot resurrect deleted event")
-        let cold = ClientSyncStore(cache: ClientSnapshotCache(root: h.cacheRoot))
-        try check(!cold.pendingMutations.contains { $0.resourceID == event.id }, "cold queue remains clear")
     }
 
     @MainActor static func build71QueuedDeletion() async throws {
@@ -2444,20 +2531,6 @@ private struct V211StoreHTTPTests {
         try check(h.snapshot().primaryAction == .openSettings, "cold-loaded Checker configuration failure must still open settings")
     }
 
-    @MainActor static func historicalArchiveErrors() async throws {
-        let reason = "relationship fact must have exactly two participants"
-        let payload: [String: Any] = [
-            "status": "partial", "error_code": "archive_validation_failed", "error_message": reason,
-            "latest_attempt": ["status": "failed", "error_code": "archive_validation_failed", "error_message": reason],
-            "diagnostics": [["code": "archive_validation_failed", "message": reason]],
-        ]
-        let archive = try JSONDecoder.lino.decode(ChapterArchive.self, from: JSONSerialization.data(withJSONObject: payload))
-        for text in [archive.errorMessage, archive.latestAttempt?.errorMessage, archive.diagnostics.first?.message, archive.attentionSummary] {
-            try check(text?.contains("两个人物") == true && text?.contains("participants") == false, "cached and server archive explanations must use readable Chinese")
-        }
-        try check(!LinoErrorPresenter.archiveValidationReason("unknown_private_protocol_field").contains("private_protocol"), "unknown technical text needs a safe fallback")
-    }
-
     @MainActor static func actionChapterOwnership() async throws {
         for operation in ["generate", "accept", "reader"] {
             let h = try await Harness("owner-" + operation, ["patch_delay": 0.4])
@@ -2611,10 +2684,10 @@ private struct V211StoreHTTPTests {
     }
 
     @MainActor static func preflight() async throws {
-        for code in ["minimum_length", "unselected_character", "ambiguous_character"] {
+        for code in ["minimum_length", "empty_body"] {
             let h = try await Harness("preflight", ["check_mode": code])
             _ = await h.editor.rerunChecker()
-            try check(h.notices.history.contains { $0.message.contains(code == "minimum_length" ? "4000" : "人物") }, "preflight must expose the concrete rule")
+            try check(h.notices.history.contains { $0.message.contains(code == "minimum_length" ? "4000" : "正文为空") }, "preflight must expose the concrete rule")
             if code == "minimum_length" {
                 try check(h.snapshot().primaryAction == .acceptWithWarning, "author short draft needs explicit confirmation route")
                 _ = await h.editor.accept(allowShortDraft: true)
@@ -2624,15 +2697,15 @@ private struct V211StoreHTTPTests {
                 try check(body["allow_short_draft"] as? Bool == true, "short-draft confirmation must use its dedicated wire field")
                 try check(body["override_checker"] as? Bool == false, "a passed short draft must not masquerade as a Checker override")
             } else {
-                try check(h.snapshot().primaryAction != .acceptWithWarning && h.snapshot().primaryAction != .accept, "character correctness failure cannot offer override")
+                try check(h.snapshot().primaryAction != .acceptWithWarning && h.snapshot().primaryAction != .accept, "an empty-body failure cannot offer override")
                 let state = try await fixture()
-                try check(!state.requests.contains { $0.path.hasSuffix("/accept") }, "character failure must not accept")
+                try check(!state.requests.contains { $0.path.hasSuffix("/accept") }, "an empty-body failure must not accept")
             }
         }
     }
 
     @MainActor static func acceptPreflight() async throws {
-        for violation in ["minimum_length", "unselected_character", "ambiguous_character"] {
+        for violation in ["minimum_length", "empty_body"] {
             let h = try await Harness("acceptpreflight", ["accept_preflight": violation])
             _ = await h.editor.accept()
             try check(h.editor.currentChapter?.status == "draft_ready", "refused preflight cannot finalize")
@@ -2643,9 +2716,9 @@ private struct V211StoreHTTPTests {
                 let writes = try await fixture().requests.filter { $0.path.hasSuffix("/accept") }
                 try check(writes.count == 2, "only the explicit second confirmation may resubmit acceptance")
             } else {
-                try check(h.snapshot().primaryAction != .acceptWithWarning && h.snapshot().primaryAction != .accept, "accept endpoint character refusal must never offer override")
+                try check(h.snapshot().primaryAction != .acceptWithWarning && h.snapshot().primaryAction != .accept, "accept endpoint must refuse an empty body")
                 let writes = try await fixture().requests.filter { $0.path.hasSuffix("/accept") }
-                try check(writes.count == 1, "character refusal must not auto-resubmit")
+                try check(writes.count == 1, "an empty-body refusal must not auto-resubmit")
             }
         }
     }
@@ -2668,25 +2741,15 @@ private struct V211StoreHTTPTests {
     }
 
     @MainActor static func manualCheckerJobColdLoad() async throws {
-        let identityIssues: [[String: Any]] = [[
-            "kind": "ambiguous_character", "match_id": "same-name-1", "name": "林夕",
-            "name_candidates": [
-                ["character_id": "detective", "name": "林夕", "role": "侦探", "fixed_profile": "负责调查旧案"],
-                ["character_id": "reporter", "name": "林夕", "role": "记者", "fixed_profile": "追踪城市传闻"],
-            ],
-        ]]
         for phase in ["done", "failed", "cancelled"] {
             let h = try await Harness("manual-check-job", [
                 "finalized": true, "job_kind": "check", "job_phase": "idle",
-                "check_identity_issues": identityIssues,
             ])
             _ = await h.editor.rerunChecker()
-            try check(h.editor.checkerResult?.identityIssues.first?.candidates.count == 2, "manual Checker response must retain safe identity candidates")
             _ = try await fixture("config", ["job_phase": phase])
             await h.load(0)
             try check(h.editor.currentChapter?.status == "finalized", "manual Checker \(phase) must never change accepted prose into Writer work")
             try check(h.editor.checkerAppliesToVisibleDraft && h.editor.checkerResult?.isPassed == true, "manual Checker \(phase) must restore its visible result after a cold load")
-            try check(h.editor.checkerResult?.identityIssues.first?.candidates.map(\.characterId) == ["detective", "reporter"], "same-name choices must preserve server order and IDs")
             if phase == "failed" {
                 guard case .failed(_, _, .bibleChecking) = h.editor.writingPhase else {
                     throw HTTPTestFailure(description: "manual check failure must name the Checker stage")
@@ -2713,22 +2776,8 @@ private struct V211StoreHTTPTests {
         try check(missingProjection.snapshot().primaryAction == .rerunChecker, "a done check without a visible result must require a fresh recheck")
     }
 
-    @MainActor static func extractorJobKeepsVisibleChecker() async throws {
-        for (option, expectedPhase) in [("archive_complete", "done"), ("archive_failure", "failed")] {
-            let h = try await Harness("extract-visible-checker", [option: true])
-            _ = await h.editor.rerunChecker()
-            try check(h.editor.checkerAppliesToVisibleDraft && h.editor.checkerResult?.isPassed == true, "accepted prose must have a current check before the archive cold-load case")
-            await h.load(0)
-            try check(h.editor.currentChapter?.status == "finalized", "Extractor \(expectedPhase) must retain accepted prose")
-            try check(h.editor.checkerAppliesToVisibleDraft && h.editor.checkerResult?.isPassed == true, "Extractor \(expectedPhase) must restore only its visible current Checker result")
-            guard case .current(let verdict, _) = h.snapshot().evidence, verdict == .passed else {
-                throw HTTPTestFailure(description: "Extractor \(expectedPhase) must not turn an unchanged accepted draft into stale Checker evidence")
-            }
-        }
-    }
-
     @MainActor static func recheckAfterGenerationFailure() async throws {
-        for role in ["memory_selector", "writer", "checker"] {
+        for role in ["reader", "writer", "checker"] {
             let h = try await Harness("recheck-old-prose", [
                 "job_phase": "failed", "job_kind": "write", "job_failure_role": role,
                 "can_retry_checker": role == "checker",
@@ -2749,10 +2798,7 @@ private struct V211StoreHTTPTests {
         ])
         _ = await failedCheck.editor.rerunChecker()
         try check(failedCheck.editor.writingPhase.isFailed, "unavailable check cannot erase the original failure")
-        let archive = try await Harness("archive-independent", ["archive_failure": true])
-        _ = await archive.editor.rerunChecker()
-        try check(archive.editor.currentChapter?.archive?.status == "failed" && archive.snapshot().taskBanner == nil,
-            "review retains the historical failed archive without bringing back its prompt")
+
     }
 
     @MainActor static func pollingIdentity() async throws {

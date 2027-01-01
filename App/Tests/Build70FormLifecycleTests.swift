@@ -5,22 +5,44 @@ import Foundation
 // implementation. Native controls are verified separately in the Mac App.
 @MainActor
 final class FormSession {
-    struct Book { var id = "book-a"; var title = "Book"; var worldSetting = "server world" }
+    struct Book {
+        var id = "book-a"
+        var title = "Book"
+        var worldSetting = "server world"
+        var contentRevision = 1
+    }
     var currentBook: Book? = Book()
     var bookContextID = UUID()
+    let notices = FormNotices()
+}
+
+@MainActor
+final class FormNotices {
+    var messages: [String] = []
+    func publish(_ message: String) { messages.append(message) }
 }
 
 @MainActor
 final class HeldFormTransport {
-    var worldRequests: [(String, String)] = []
+    private let session: FormSession?
+    var worldRequests: [(title: String, world: String, revision: Int)] = []
     var createRequests: [(String, String, String)] = []
     var updateRequests: [Character] = []
     private var continuation: CheckedContinuation<Bool, Never>?
+    init(session: FormSession? = nil) { self.session = session }
     private func wait() async -> Bool {
         await withCheckedContinuation { continuation = $0 }
     }
-    func saveBook(title: String, world: String) async -> Bool {
-        worldRequests.append((title, world)); return await wait()
+    func saveBook(title: String, world: String, bookID: String, bookContextID: UUID,
+                  expectedRevision: Int) async -> FormSession.Book? {
+        worldRequests.append((title, world, expectedRevision))
+        guard await wait() else { return nil }
+        let saved = FormSession.Book(id: bookID, title: title, worldSetting: world, contentRevision: expectedRevision + 1)
+        if let session, session.currentBook?.id == bookID, session.bookContextID == bookContextID,
+           (session.currentBook?.contentRevision ?? 0) <= saved.contentRevision {
+            session.currentBook = saved
+        }
+        return saved
     }
     func create(name: String, role: String, fixedProfile: String) async -> Character? {
         createRequests.append((name, role, fixedProfile))
@@ -37,16 +59,23 @@ final class FormShelf { func upsert(_ book: FormSession.Book) {} }
 
 @MainActor
 class WorldForm {
-    let session = FormSession()
-    let workspace = HeldFormTransport()
+    let session: FormSession
+    let workspace: HeldFormTransport
     let bookshelf = FormShelf()
     var title = "Book", world = "author world", text = "author world", initialText = "server world"
     var originalTitle = "Book", originalWorld = "server world"
     var loaded = true, saving = false, dismissed = 0
     var loadedID: String? = "book-a", loadedBookID: String? = "book-a"
     var loadedContextID: UUID?
+    var loadedRevision: Int?
     var submissionID: UUID?
-    init() { loadedContextID = session.bookContextID }
+    init() {
+        let session = FormSession()
+        self.session = session
+        workspace = HeldFormTransport(session: session)
+        loadedContextID = session.bookContextID
+        loadedRevision = session.currentBook?.contentRevision
+    }
     func dismiss() { dismissed += 1 }
 }
 @MainActor final class MacWorldForm: WorldForm {
@@ -85,7 +114,13 @@ class NewPersonForm {
     let editor = FormChapterEditor()
     let workspace = FormChapterWorkspace()
     var chapterContext: ChapterInteractionContext?
+    var onCreated: ((Character) -> Void)?
+    var selection: [ChapterLink] = []
     func attachToChapter() {
+        onCreated = { [weak self] created in
+            guard let self else { return }
+            // BUILD70:JOIN
+        }
         chapterContext = ChapterInteractionContext(bookID: "book-a", bookContextID: session.bookContextID,
             chapterID: "chapter-a", navigationID: workspace.chapterNavigationID,
             editorContextID: editor.editingSessionID)
@@ -129,12 +164,14 @@ struct Build70FormLifecycleTests {
         mac.save(); mac.save()
         try expect(mac.saving, "Mac world save must lock synchronously before spawning a Task")
         await settle()
-        try expect(mac.workspace.worldRequests.count == 1, "Two world submits must produce one request")
+        try expect(mac.workspace.worldRequests.count == 1 && mac.workspace.worldRequests[0].revision == 1,
+                   "Two world submits must send one request using the opening revision")
         mac.world = "later input"
         mac.workspace.complete(true); await settle()
         try expect(mac.originalWorld == "author world" && mac.world == "later input" && mac.dismissed == 0, "Mac success may confirm only its submitted snapshot")
         mac.save(); await settle(); mac.workspace.complete(false); await settle()
         try expect(!mac.saving && mac.world == "later input" && mac.dismissed == 0, "Mac failure must unlock and retain input")
+        try expect(mac.workspace.worldRequests.map { $0.revision } == [1, 2], "Pending Mac input must use its own acknowledged revision")
         mac.save(); await settle(); mac.workspace.complete(true); await settle()
         try expect(mac.dismissed == 1, "A normal retry should save and close once")
 
@@ -145,6 +182,7 @@ struct Build70FormLifecycleTests {
         try expect(ios.initialText == "author world" && ios.text == "later iOS input" && ios.dismissed == 0, "iOS world must retain input beyond the submitted snapshot")
         ios.saveAndDismiss(); await settle(); ios.workspace.complete(false); await settle()
         try expect(!ios.saving && ios.text == "later iOS input", "iOS world failure must leave retryable input")
+        try expect(ios.workspace.worldRequests.map { $0.revision } == [1, 2], "Pending iOS input must use its own acknowledged revision")
 
         let macContext = MacWorldForm()
         macContext.save(); await settle(); macContext.session.bookContextID = UUID()
@@ -157,6 +195,38 @@ struct Build70FormLifecycleTests {
         let switchedBeforeStart = MacWorldForm()
         switchedBeforeStart.save(); switchedBeforeStart.session.bookContextID = UUID(); await settle()
         try expect(switchedBeforeStart.workspace.worldRequests.isEmpty && !switchedBeforeStart.saving, "A changed context before Task execution must not send the old input to the new book")
+
+        let updatedBook = FormSession.Book(title: "Updated server title", worldSetting: "updated server world", contentRevision: 2)
+        let staleMac = MacWorldForm()
+        staleMac.title = "Author title"
+        staleMac.session.currentBook = updatedBook
+        staleMac.save(); await settle()
+        try expect(staleMac.workspace.worldRequests.isEmpty && staleMac.session.notices.messages.count == 1,
+                   "A late same-book read must block the Mac save and explain why")
+        try expect(staleMac.title == "Author title" && staleMac.world == "author world" &&
+                   staleMac.session.currentBook?.title == updatedBook.title && !staleMac.saving && staleMac.dismissed == 0,
+                   "Mac must retain its form input and leave the refreshed book intact")
+
+        let staleIOS = IOSWorldForm()
+        staleIOS.saveAndDismiss()
+        staleIOS.session.currentBook = updatedBook
+        await settle()
+        try expect(staleIOS.workspace.worldRequests.isEmpty && staleIOS.session.notices.messages.count == 1,
+                   "A late same-book read before the iOS Task runs must block the save")
+        try expect(staleIOS.text == "author world" && staleIOS.session.currentBook?.title == updatedBook.title &&
+                   !staleIOS.saving && staleIOS.dismissed == 0, "iOS must keep author input without restoring the old title")
+
+        let newerRead = MacWorldForm()
+        newerRead.save(); await settle()
+        newerRead.world = "more author input"
+        newerRead.session.currentBook = .init(title: "Revision three", contentRevision: 3)
+        newerRead.workspace.complete(true); await settle()
+        try expect(newerRead.loadedRevision == 2 && newerRead.session.currentBook?.contentRevision == 3,
+                   "A form can advance only to the revision from its own save")
+        newerRead.save(); await settle()
+        try expect(newerRead.workspace.worldRequests.count == 1 && newerRead.world == "more author input" &&
+                   newerRead.dismissed == 0 && newerRead.session.notices.messages.count == 1,
+                   "A newer server read must block a second save while retaining the rest of the draft")
 
         let newMac = MacNewPersonForm()
         newMac.create(); newMac.create()
@@ -177,16 +247,17 @@ struct Build70FormLifecycleTests {
         try expect(newIOS.dismissed == 0 && newIOS.profile == "newer profile", "iOS create success must not discard a different current input")
         let joined = IOSNewPersonForm(); joined.attachToChapter()
         joined.create(); joined.create(); await settle()
-        joined.editor.setCharacterLinks([ChapterLink(characterId: "selected-during-request")])
+        joined.selection = [ChapterLink(characterId: "selected-during-request")]
         joined.characters.complete(true); await settle()
         try expect(joined.dismissed == 1 && joined.characters.createRequests.count == 1,
             "Chapter create must be single-flight and close on owned success")
-        try expect(joined.editor.currentChapter?.characterLinks.map(\.characterId) == ["selected-during-request", "person-a"],
+        try expect(joined.selection.map(\.characterId) == ["selected-during-request", "person-a"],
             "Returned person ID must merge into the latest chapter selection")
+        try expect(joined.editor.currentChapter?.characterLinks.isEmpty == true, "Only confirming the picker may write chapter links")
         let duplicate = IOSNewPersonForm(); duplicate.attachToChapter()
-        duplicate.editor.setCharacterLinks([ChapterLink(characterId: "person-a")])
+        duplicate.selection = [ChapterLink(characterId: "person-a")]
         duplicate.create(); await settle(); duplicate.characters.complete(true); await settle()
-        try expect(duplicate.editor.currentChapter?.characterLinks.count == 1, "Joining an already selected ID must not duplicate it")
+        try expect(duplicate.selection.count == 1, "Joining an already selected ID must not duplicate it")
         let failedJoin = IOSNewPersonForm(); failedJoin.attachToChapter()
         failedJoin.create(); await settle(); failedJoin.characters.complete(false); await settle()
         try expect(!failedJoin.saving && failedJoin.dismissed == 0 && failedJoin.name == "Author person"
@@ -202,7 +273,7 @@ struct Build70FormLifecycleTests {
             default: stale.editor.currentChapter?.status = "finalized"
             }
             stale.characters.complete(true); await settle()
-            try expect(stale.dismissed == 0 && stale.editor.currentChapter?.characterLinks.isEmpty == true,
+            try expect(stale.dismissed == 0 && stale.selection.isEmpty && stale.editor.currentChapter?.characterLinks.isEmpty == true,
                 "A stale visit or finalized chapter cannot receive created person or dismiss a newer sheet")
         }
         let staleBeforeStart = IOSNewPersonForm(); staleBeforeStart.attachToChapter()

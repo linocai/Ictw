@@ -35,6 +35,14 @@ final class ChapterEditorStore: ObservableObject {
     /// Backend-declared Checker object identity. This is never inferred from
     /// parent_job_id because visible prose may have originated from Writer.
     @Published private(set) var checkerTarget: String?
+    @Published private var draftUndo: DraftUndo?
+
+    private struct DraftUndo {
+        let chapterID: String
+        let editorID: UUID
+        let previousText: String
+        let editedText: String
+    }
 
     private let session: AppSession
     let sync: ClientSyncStore
@@ -45,6 +53,7 @@ final class ChapterEditorStore: ObservableObject {
     private var pollingErrorNotified = false
     private var actionOperationID: UUID?
     private var actionBookContextID: UUID?
+    private var actionEditorContextID: UUID?
     private var taskRefreshRequestID: UUID?
     private var jobObservationID: UUID?
     private var chapterLoadRequestID: UUID?
@@ -70,6 +79,72 @@ final class ChapterEditorStore: ObservableObject {
 
     var draftCharCount: Int {
         currentChapter?.draftText.filter { !$0.isWhitespace }.count ?? 0
+    }
+
+    var requiresShortDraftConfirmation: Bool {
+        let count = draftCharCount
+        return count > 0 && count < 4_000
+    }
+
+    private var editableDraft: Chapter? {
+        guard let chapter = currentChapter, ChapterEditingPolicy.canEdit(chapter),
+              chapter.bookId == session.currentBook?.id, !isLoading,
+              !ChapterEditingPolicy.blocksMutation(
+                phase: writingPhase, saving: isSaving, checking: checkerRefreshing
+              ) else { return nil }
+        return chapter
+    }
+
+    var canUndoDraftEdit: Bool {
+        guard let chapter = editableDraft, let draftUndo else { return false }
+        return draftUndo.editorID == editorContextID && draftUndo.chapterID == chapter.id
+            && draftUndo.editedText == chapter.draftText
+    }
+
+    func beginDraftEdit() -> V31DraftEdit? {
+        guard let chapter = editableDraft else { return nil }
+        return V31DraftEdit(chapterID: chapter.id, editorID: editorContextID,
+                            localRevision: localEditRevision, originalText: chapter.draftText)
+    }
+
+    @discardableResult
+    func applyDraftEdit(_ text: String, basedOn edit: V31DraftEdit) -> Bool {
+        guard let chapter = editableDraft, edit.editorID == editorContextID,
+              edit.chapterID == chapter.id, edit.localRevision == localEditRevision,
+              edit.originalText == chapter.draftText,
+              text.contains(where: { !$0.isWhitespace }) else { return false }
+        guard text != chapter.draftText else { return true }
+        guard persistBodyEdit(text, replacing: chapter) else { return false }
+        if chapter.draftText.contains(where: { !$0.isWhitespace }) {
+            draftUndo = DraftUndo(chapterID: chapter.id, editorID: editorContextID,
+                                  previousText: chapter.draftText, editedText: text)
+        }
+        return true
+    }
+
+    @discardableResult
+    func deleteDraftParagraphs(_ ids: Set<Int>, basedOn edit: V31DraftEdit) -> Bool {
+        guard let text = edit.removingParagraphs(ids) else { return false }
+        return applyDraftEdit(text, basedOn: edit)
+    }
+
+    @discardableResult
+    func undoDraftEdit() -> Bool {
+        guard canUndoDraftEdit, let chapter = editableDraft, let draftUndo else { return false }
+        return persistBodyEdit(draftUndo.previousText, replacing: chapter)
+    }
+
+    private func persistBodyEdit(_ text: String, replacing chapter: Chapter) -> Bool {
+        var edited = chapter
+        edited.draftText = text
+        guard persistDirtyChapter(edited) else {
+            session.notices.publish("本机未能保存正文修改，请保留编辑内容并重试。", critical: true, tone: .error)
+            return false
+        }
+        editString(\Chapter.draftText, value: text)
+        saveState = .localDraft
+        if sync.cache.isDeleted(kind: .chapter, id: chapter.id) { sync.refreshRetainedChapterDraftAvailability() }
+        return true
     }
 
     var canRefreshReaderBackground: Bool {
@@ -117,6 +192,7 @@ final class ChapterEditorStore: ObservableObject {
         actionOperationID = operationID
         chapterRefreshRequestID = nil
         actionBookContextID = session.bookContextID
+        actionEditorContextID = editorContextID
         taskRefreshRequestID = nil
         jobObservationID = nil
         chapterLoadRequestID = nil
@@ -131,6 +207,7 @@ final class ChapterEditorStore: ObservableObject {
     private func actionContextIsCurrent(_ operationID: UUID, chapterID: String) -> Bool {
         actionOperationID == operationID
             && actionBookContextID == session.bookContextID
+            && actionEditorContextID == editorContextID
             && currentChapter?.id == chapterID
             && currentChapter?.bookId == session.currentBook?.id
     }
@@ -138,6 +215,7 @@ final class ChapterEditorStore: ObservableObject {
     private func invalidateInFlightOperations() {
         actionOperationID = nil
         actionBookContextID = nil
+        actionEditorContextID = nil
         taskRefreshRequestID = nil
         jobObservationID = nil
     }
@@ -151,6 +229,7 @@ final class ChapterEditorStore: ObservableObject {
 
     private func clearEditorContext() {
         editorContextID = UUID()
+        draftUndo = nil
         chapterRefreshRequestID = nil
         if let pollingChapterId { stopPolling(for: pollingChapterId) }
         invalidateInFlightOperations()
@@ -211,6 +290,7 @@ final class ChapterEditorStore: ObservableObject {
             replacesLocal = false
         }
         guard persistLocalDraftIfNeeded() else { return }
+        draftUndo = nil
         let requestID = UUID()
         let startingRevision = localEditRevision
         chapterLoadRequestID = requestID
@@ -242,12 +322,19 @@ final class ChapterEditorStore: ObservableObject {
         // Offline-first reading. A local snapshot is safe to render because it
         // is explicitly labelled by `sync.state`; a later refresh never
         // replaces an unsent local draft.
-        if let cached = sync.cache.chapter(id: summary.id) {
-            currentChapter = sync.overlayChapter(cached)
+        let cached = sync.cache.chapter(id: summary.id)
+        if let compared = sync.conflict(for: .chapter, id: summary.id)?.serverChapter,
+           compared.id == summary.id, compared.bookId == summary.bookId,
+           compared.status == "finalized", compared.contentRevision >= (cached?.contentRevision ?? 0) {
+            presentFinalizedChapter(compared, local: cache.load(chapterId: compared.id), baseline: cached)
+        } else if let cached {
             let local = cache.load(chapterId: cached.id)
-            if let local, local.shouldRestore(over: cached) || (local.dirty && local.baseRevision != nil) {
+            if cached.status == "finalized" {
+                presentFinalizedChapter(cached, local: local, baseline: cached)
+            } else if let local, local.shouldRestore(over: cached) || (local.dirty && local.baseRevision != nil) {
                 restoreLocalDraft(local, over: cached)
             } else {
+                currentChapter = sync.overlayChapter(cached)
                 saveState = sync.state(for: .chapter, id: cached.id) == .synced ? .synced : .localDraft
             }
         } else if currentChapter?.id != summary.id {
@@ -275,7 +362,12 @@ final class ChapterEditorStore: ObservableObject {
             let remoteMatchesLocal = local.map {
                 Self.chapterPayload($0.apply(to: remote)) == Self.chapterPayload(remote)
             } ?? false
-            if let local, !replacesLocal, !remoteMatchesLocal,
+            if remote.status == "finalized" {
+                let baseline = sync.cache.chapter(id: remote.id)
+                sync.cache.saveChapter(remote)
+                presentFinalizedChapter(remote, local: replacesLocal ? nil : local, baseline: baseline)
+                if saveState == .synced { cache.saveClean(remote) }
+            } else if let local, !replacesLocal, !remoteMatchesLocal,
                local.shouldRestore(over: remote) || (local.dirty && local.baseRevision != nil) {
                 // A completed job can advance the server while the author is
                 // editing. Keep both the dirty copy and its old If-Match base;
@@ -288,7 +380,7 @@ final class ChapterEditorStore: ObservableObject {
                 let visible = sync.overlayChapter(remote)
                 currentChapter = visible
                 if Self.chapterPayload(visible) != Self.chapterPayload(remote) {
-                    _ = cache.saveDirty(visible)
+                    _ = persistDirtyChapter(visible)
                     saveState = .localDraft
                 } else {
                     cache.saveClean(remote)
@@ -300,6 +392,11 @@ final class ChapterEditorStore: ObservableObject {
             currentValidationReason = nil
             if pollingChapterId != remote.id {
                 writingPhase = .idle
+            }
+            if remote.status == "finalized", hasLocalInputDivergence {
+                stopPolling(for: remote.id)
+                writingPhase = .idle
+                return
             }
 
             // A Checker profile can fail before /check/start creates a new
@@ -327,7 +424,7 @@ final class ChapterEditorStore: ObservableObject {
                writingPhase == .idle,
                let chapter = currentChapter,
                let outcome = ChapterTaskOutcomeStore.load(chapter: chapter),
-               outcome.checkerTarget != "generated_candidate", outcome.phase.currentStage != .extraction {
+               outcome.checkerTarget != "generated_candidate" {
                 writingPhase = outcome.phase
                 currentValidationReason = outcome.validationReason
                 checkerTarget = outcome.checkerTarget
@@ -341,6 +438,27 @@ final class ChapterEditorStore: ObservableObject {
             if case APIError.transport = error { sync.markOffline() }
             session.notices.publish(error)
         }
+    }
+
+    private func presentFinalizedChapter(_ server: Chapter, local: LocalChapterDraft?, baseline: Chapter?) {
+        currentChapter = server
+        let hasColdEdits = local.map { draft in
+            draft.dirty && Self.chapterPayload(draft.apply(to: server)) != Self.chapterPayload(server)
+        } ?? false
+        if hasColdEdits, let local { sync.recordColdChapterConflict(local, server: server, baseline: baseline) }
+        if hasColdEdits || hasUnresolvedChapterSync(server.id) {
+            saveState = .remoteSaveFailed(
+                message: "服务器已定稿，本机草稿仍保留。请在“同步与冲突”查看。",
+                localDraftPreserved: true
+            )
+        } else {
+            saveState = .synced
+        }
+    }
+
+    private func hasUnresolvedChapterSync(_ chapterID: String) -> Bool {
+        sync.conflict(for: .chapter, id: chapterID) != nil
+            || sync.pendingMutations.contains { $0.resourceKind == .chapter && $0.resourceID == chapterID }
     }
 
     private func restoreLocalDraft(_ local: LocalChapterDraft, over remote: Chapter) {
@@ -359,7 +477,10 @@ final class ChapterEditorStore: ObservableObject {
     }
 
     private static func payloadObject(_ data: Data) -> [String: JSONValue]? {
-        try? JSONDecoder.lino.decode([String: JSONValue].self, from: data)
+        guard var payload = try? JSONDecoder.lino.decode([String: JSONValue].self, from: data) else { return nil }
+        if payload["author_note"] == nil { payload["author_note"] = payload["chapter_style"] }
+        let chapterFields: Set<String> = ["title", "user_prompt", "author_note", "draft_text", "character_links"]
+        return payload.filter { chapterFields.contains($0.key) }
     }
 
     private static func chapterPayload(_ chapter: Chapter) -> [String: JSONValue]? {
@@ -372,23 +493,29 @@ final class ChapterEditorStore: ObservableObject {
     /// the discarded draft. A newer local edit is outside this authorization.
     func applyServerConflictDecision(_ conflict: ContentConflict) {
         guard conflict.resourceKind == .chapter,
+              sync.conflict(for: .chapter, id: conflict.resourceID) == nil,
               let expected = Self.payloadObject(conflict.localPayload),
               let server = try? JSONDecoder.lino.decode(Chapter.self, from: conflict.serverSnapshot),
               server.id == conflict.resourceID else { return }
+        let latest = sync.cache.chapter(id: server.id).flatMap { $0.contentRevision > server.contentRevision ? $0 : nil } ?? server
+        let local = cache.load(chapterId: server.id)
+        let localMatches = local.map {
+            $0.dirty && Self.chapterPayload($0.apply(to: latest)) == expected
+        } ?? false
         if let current = currentChapter, current.id == server.id {
-            guard Self.chapterPayload(current) == expected else { return }
+            guard local?.dirty != true || localMatches,
+                  Self.chapterPayload(current) == expected || (current.status == "finalized" && localMatches) else { return }
+            draftUndo = nil
             localEditRevision &+= 1
             invalidateInFlightOperations()
             chapterLoadRequestID = nil
             isLoading = false
-            adoptRemoteChapter(server)
+            adoptRemoteChapter(latest)
             discardObsoleteTaskOutcome(chapterID: server.id)
         } else {
-            guard let baseline = sync.cache.chapter(id: server.id),
-                  let local = cache.load(chapterId: server.id), local.dirty,
-                  Self.chapterPayload(local.apply(to: baseline)) == expected else { return }
-            sync.cache.saveChapter(server)
-            cache.saveClean(server)
+            guard localMatches else { return }
+            sync.cache.saveChapter(latest)
+            cache.saveClean(latest)
         }
     }
 
@@ -407,6 +534,7 @@ final class ChapterEditorStore: ObservableObject {
         guard var chapter = currentChapter else { return }
         guard ChapterEditingPolicy.canEdit(chapter) else { return }
         guard chapter[keyPath: keyPath] != value else { return }
+        if keyPath == \Chapter.draftText { draftUndo = nil }
         chapter[keyPath: keyPath] = value
         currentChapter = chapter
         localEditRevision &+= 1
@@ -448,7 +576,7 @@ final class ChapterEditorStore: ObservableObject {
         guard let chapter = currentChapter else { return true }
         guard ChapterLocalDraftPersistencePolicy.needsPersistence(saveState) else { return true }
         saveState = .savingLocally
-        let saved = cache.saveDirty(chapter, bookTitle: localBookTitle(for: chapter))
+        let saved = persistDirtyChapter(chapter)
         saveState = saved
             ? .localDraft
             : .localSaveFailed(message: "无法写入本机草稿缓存，请立即复制正文后重试。")
@@ -461,12 +589,17 @@ final class ChapterEditorStore: ObservableObject {
             ?? (session.currentBook?.id == chapter.bookId ? session.currentBook?.title : nil)
     }
 
+    private func persistDirtyChapter(_ chapter: Chapter, bookTitle: String? = nil) -> Bool {
+        cache.saveDirty(chapter, bookTitle: bookTitle ?? localBookTitle(for: chapter),
+                        baseline: sync.cache.chapter(id: chapter.id))
+    }
+
     /// Completing recovery must also retire the matching in-memory draft;
     /// otherwise the next navigation would recreate the file just removed.
     func removeRetainedChapterDraft(_ draft: RetainedChapterDraft) throws {
         let isCurrent = currentChapter?.id == draft.chapterID
         if isCurrent, let current = currentChapter, !draft.matchesVisibleInputs(current) {
-            let saved = cache.saveDirty(current, bookTitle: localBookTitle(for: current))
+            let saved = persistDirtyChapter(current)
             sync.refreshRetainedChapterDraftAvailability()
             throw RetainedDraftError(message: saved
                 ? "当前编辑器还有更新的输入，已继续保留在本机。未移除副本；请刷新、核对并另存最新稿件后再试。"
@@ -479,7 +612,7 @@ final class ChapterEditorStore: ObservableObject {
     func save() async -> Chapter? {
         guard let chapter = currentChapter else { return nil }
         guard !sync.cache.isDeleted(kind: .chapter, id: chapter.id) else {
-            let saved = cache.saveDirty(chapter, bookTitle: localBookTitle(for: chapter))
+            let saved = persistDirtyChapter(chapter)
             sync.refreshRetainedChapterDraftAvailability()
             session.notices.publish(saved
                 ? "原章节已删除；新增输入仅在本机保留。请到“同步中心 → 本机保留稿”查看并复制，手动另存到新章节。"
@@ -489,7 +622,7 @@ final class ChapterEditorStore: ObservableObject {
         let bookContext = session.bookContextID
         // Persist the exact outgoing snapshot before the network request. If
         // PATCH fails, the UI can truthfully promise the local draft survived.
-        let localSnapshotSaved = cache.saveDirty(chapter, bookTitle: localBookTitle(for: chapter))
+        let localSnapshotSaved = persistDirtyChapter(chapter)
         let payload = ChapterPatchPayload(chapter)
         let baseChapter = sync.cache.chapter(id: chapter.id) ?? chapter
         let base = ChapterPatchPayload(baseChapter)
@@ -583,6 +716,7 @@ final class ChapterEditorStore: ObservableObject {
             let imported: Chapter = try await session.api.request("/chapters/\(chapter.id)/import", method: "POST", body: ChapterImportPayload(draft_text: text), ifMatch: chapter.contentRevision)
             sync.cache.saveChapter(imported)
             guard actionIsCurrent(operationID, chapterID: chapter.id, revision: revision) else { return imported }
+            draftUndo = nil
             currentChapter = imported
             checkerResult = nil
                 checkerAppliesToVisibleDraft = false
@@ -605,14 +739,9 @@ final class ChapterEditorStore: ObservableObject {
     /// the polling task started here.
     func generate(continuationIsCurrent: @MainActor () -> Bool = { true }) async -> Chapter? {
         guard !Task.isCancelled, continuationIsCurrent(),
-              let chapter = currentChapter, !writingPhase.isActive else { return nil }
+              let chapter = currentChapter, !writingPhase.isActive, !isSaving, !checkerRefreshing else { return nil }
         guard chapter.status != "finalized" else {
-            // Kept as an internal invariant: normal UI flow reaches a
-            // finalized chapter only through `rewrite()`, which reopens it
-            // first. This message only fires if some other call site skips
-            // that step, so it must point at the real path rather than the
-            // dead-end "重新编辑本章" instruction v2.0.4 retired.
-            session.notices.publish("请改用「重写本章」生成正文。")
+            session.notices.publish("请先重新编辑本章，再生成正文。")
             return nil
         }
         let operationID = beginAction()
@@ -629,7 +758,7 @@ final class ChapterEditorStore: ObservableObject {
 
     /// Finalizes the draft after confirmation of the current server revision.
     func accept(overrideChecker: Bool = false, allowShortDraft: Bool = false) async -> Chapter? {
-        guard !writingPhase.isActive, let chapter = currentChapter else { return nil }
+        guard let chapter = editableDraft, chapter.draftText.contains(where: { !$0.isWhitespace }) else { return nil }
         let operationID = beginAction()
         let startingRevision = localEditRevision
         guard let saved = await save(),
@@ -638,9 +767,6 @@ final class ChapterEditorStore: ObservableObject {
         currentValidationReason = nil
         preflightAcceptanceMessage = nil
         ChapterTaskOutcomeStore.clear(chapterID: saved.id)
-        // No chapter is accepted until the server confirms it. In particular,
-        // do not borrow Extractor's finalized semantics for a rejected accept
-        // request: that was the root cause of the false “completed” UI.
         writingPhase = .accepting
         do {
             let status = try await session.api.accept(
@@ -1021,20 +1147,22 @@ final class ChapterEditorStore: ObservableObject {
     }
 
     func reopen() async -> Chapter? {
-        guard let chapter = currentChapter else { return nil }
+        guard let chapter = currentChapter, chapter.status == "finalized",
+              !ChapterEditingPolicy.blocksMutation(phase: writingPhase, saving: isSaving, checking: checkerRefreshing) else { return nil }
+        guard !hasLocalInputDivergence, !hasUnresolvedChapterSync(chapter.id) else {
+            session.notices.publish("请先在“同步与冲突”处理本机草稿，再重新编辑本章。")
+            return nil
+        }
         let operationID = beginAction()
         let revision = localEditRevision
-        return await reopen(chapter, operationID: operationID, revision: revision)
-    }
-
-    private func reopen(_ chapter: Chapter, operationID: UUID, revision: UInt64) async -> Chapter? {
         do {
             let reopened: Chapter = try await session.api.request("/chapters/\(chapter.id)/reopen", method: "POST", ifMatch: chapter.contentRevision)
             guard actionIsCurrent(operationID, chapterID: chapter.id, revision: revision) else { return reopened }
+            draftUndo = nil
             currentChapter = reopened
             sync.cache.saveChapter(reopened)
             checkerResult = nil
-                checkerAppliesToVisibleDraft = false
+            checkerAppliesToVisibleDraft = false
             preflightAcceptanceMessage = nil
             cache.saveClean(reopened)
             ChapterTaskOutcomeStore.clear(chapterID: reopened.id)
@@ -1043,63 +1171,10 @@ final class ChapterEditorStore: ObservableObject {
             saveState = .synced
             return reopened
         } catch {
+            _ = await recordActionRevisionConflictIfNeeded(error, chapter: chapter)
             session.notices.publish(error)
             return nil
         }
-    }
-
-    /// Rewrites the visible chapter: on a finalized chapter this first
-    /// reopens it (archives cascade-invalidate server-side, `draftText`
-    /// survives), then starts a fresh write job. `generate()` computes
-    /// `replace == true` from that surviving text, so the prose is
-    /// overwritten in place rather than cleared up front — the old body
-    /// stays visible until a new one passes deterministic validation.
-    ///
-    /// This is two network calls; a failure between them is reported
-    /// honestly rather than papered over. If `generate()` fails after a
-    /// successful reopen, the chapter is left exactly where the two calls put
-    /// it — reopened, prose intact, archive already invalidated — with
-    /// `writingPhase` carrying the failure. Nothing here rolls the status
-    /// back to finalized or swallows the error.
-    ///
-    /// That middle state is why this returns `ChapterRewriteOutcome` rather
-    /// than `Chapter?`: a reopen that landed has already destroyed archives on
-    /// the server, and a caller that cannot tell it apart from "nothing
-    /// happened" will leave the author looking at a chapter list that still
-    /// claims those memories are good.
-    func rewrite(continuationIsCurrent: @MainActor () -> Bool = { true }) async -> ChapterRewriteOutcome {
-        guard !Task.isCancelled, continuationIsCurrent(),
-              let chapter = currentChapter, !writingPhase.isActive else { return .notStarted }
-        let context = editorContextID
-        let revision = localEditRevision
-        let operationID = beginAction()
-        var didReopen = false
-        if chapter.status == "finalized" {
-            // 失败已 publish 通知，直接停：nothing was invalidated.
-            guard await reopen(chapter, operationID: operationID, revision: revision) != nil else { return .notStarted }
-            didReopen = true
-        }
-        // A successful reopen is a server fact, not permission to continue in
-        // a new visit to the same chapter. Preserve the partial outcome so
-        // callers refresh the archive state without saving new-session input.
-        guard !Task.isCancelled, continuationIsCurrent(), editorContextID == context,
-              actionIsCurrent(operationID, chapterID: chapter.id, revision: revision) else {
-            return didReopen ? .reopenedButGenerateFailed : .notStarted
-        }
-        // generate() 内部 replace 计算为 true，正文被覆盖而非清空
-        guard let rewritten = await generate(continuationIsCurrent: continuationIsCurrent) else {
-            return didReopen ? .reopenedButGenerateFailed : .notStarted
-        }
-        return .succeeded(rewritten)
-    }
-
-    /// Read-only dry-run of which later chapters a rewrite's reopen would
-    /// cascade-stale. A failure here must never block the rewrite itself —
-    /// callers fall back to a conservative confirmation message when this
-    /// returns `nil`, so no notice is published for it.
-    func loadRewriteImpact() async -> RewriteImpactPreview? {
-        guard let chapter = currentChapter else { return nil }
-        return try? await session.api.rewritePreview(chapterId: chapter.id)
     }
 
     func cancelWriting() async -> Chapter? {
@@ -1160,7 +1235,7 @@ final class ChapterEditorStore: ObservableObject {
             let hasNewCachedInput = cache.load(chapterId: deletingId).map { $0.dirty && $0.updatedAt != localAtDelete } ?? false
             let newInputSaved: Bool
             if hasNewVisibleInput, let current = currentChapter {
-                newInputSaved = cache.saveDirty(current, bookTitle: sourceBookTitle)
+                newInputSaved = persistDirtyChapter(current, bookTitle: sourceBookTitle)
             } else if hasNewCachedInput {
                 // The author may have navigated elsewhere while DELETE ran.
                 // Freeze only source metadata; keep the cached author content.
@@ -1283,12 +1358,7 @@ final class ChapterEditorStore: ObservableObject {
                 pollJob(chapterId: chapter.id)
             }
         default:
-            if chapter.archive?.status == "pending" || chapter.archive?.status == "extracting" {
-                if pollingChapterId != chapter.id {
-                    writingPhase = .extracting
-                    pollJob(chapterId: chapter.id)
-                }
-            } else if pollingChapterId != chapter.id {
+            if pollingChapterId != chapter.id {
                 writingPhase = .idle
             }
         }
@@ -1426,6 +1496,7 @@ final class ChapterEditorStore: ObservableObject {
         guard let current = currentChapter, current.id == chapterId, status.chapterId == chapterId,
               current.bookId == session.currentBook?.id,
               !sync.cache.isDeleted(kind: .chapter, id: chapterId),
+              ["write", "check", "reader", "accept"].contains(status.kind),
               !shouldDeferCheckerStatus(status) else { return }
 
         let terminal = Self.isTerminalPhase(status.phase)
@@ -1468,18 +1539,23 @@ final class ChapterEditorStore: ObservableObject {
         pollingConnectionInterrupted = false
         taskMonitoringMessage = nil
 
-        if !hasLocalInputDivergence, let remote { adoptRemoteChapter(remote) }
+        if !hasLocalInputDivergence, let remote {
+            if status.kind == "write", status.checkerTarget == "visible_draft",
+               remote.contentRevision > current.contentRevision {
+                draftUndo = nil
+            }
+            adoptRemoteChapter(remote)
+        }
 
         if status.kind == "reader" {
             applyReaderJobStatus(status, announceFailure: announceFailure)
             return
         }
-        // Legacy archive jobs can still be observed on books used by older apps.
         if status.kind != "write" || status.checkerTarget == "visible_draft" {
             checkerTarget = status.checkerTarget
         }
         switch status.phase {
-        case "selecting_memory":
+        case "selecting_memory", "reading":
             writingPhase = .selectingMemory
             setCurrentChapterStatus("writing", chapterId: chapterId)
         case "writing":
@@ -1500,12 +1576,6 @@ final class ChapterEditorStore: ObservableObject {
             if status.kind == "write", status.checkerTarget != "visible_draft" {
                 setCurrentChapterStatus("writing", chapterId: chapterId)
             }
-        case "revising":
-            writingPhase = .legacyRevising
-            setCurrentChapterStatus("writing", chapterId: chapterId)
-        case "extracting":
-            writingPhase = .extracting
-            setCurrentChapterStatus("finalized", chapterId: chapterId)
         case "done":
             applyVisibleCheckerResult(from: status)
             if status.checkerTarget == "visible_draft", status.visibleCheckerResult?.hasConcreteVerdict == true,
@@ -1518,7 +1588,6 @@ final class ChapterEditorStore: ObservableObject {
             checkerTarget = nil
             writingPhase = .idle
             currentValidationReason = nil
-            if let warning = status.completionWarning { session.notices.publish(warning) }
         case "failed":
             applyVisibleCheckerResult(from: status)
             applyJobFailure(status, announce: announceFailure)
@@ -1553,7 +1622,7 @@ final class ChapterEditorStore: ObservableObject {
     private func applyReaderJobStatus(_ status: WriteJobStatus, announceFailure: Bool) {
         readerBackgroundLoading = Self.isActiveJobPhase(status.phase)
         switch status.phase {
-        case "selecting_memory":
+        case "selecting_memory", "reading":
             readerBackgroundError = nil
             writingPhase = .selectingMemory
         case "done":
@@ -1726,8 +1795,7 @@ final class ChapterEditorStore: ObservableObject {
                     writingPhase = .idle
                 }
             } else if remote.status == "finalized" {
-                writingPhase = (remote.archive?.status == "pending" || remote.archive?.status == "extracting")
-                    ? .extracting : .idle
+                writingPhase = .idle
             } else {
                 writingPhase = .idle
                 session.notices.publish(
@@ -1846,7 +1914,7 @@ final class ChapterEditorStore: ObservableObject {
         revision: UInt64
     ) async -> Bool {
         guard let code = (error as? APIError)?.validationPayload?.code,
-              ["write_running", "archive_running"].contains(code) else { return false }
+              code == "write_running" else { return false }
         do {
             let status = try await observedJobStatus(chapterId: chapterId)
             guard actionIsCurrent(operationID, chapterID: chapterId, revision: revision) else { return true }
@@ -1962,7 +2030,7 @@ final class ChapterEditorStore: ObservableObject {
 
     private static func isActiveJobPhase(_ phase: String) -> Bool {
         switch phase {
-        case "selecting_memory", "writing", "validating", "checking", "revising", "extracting": return true
+        case "selecting_memory", "reading", "writing", "validating", "checking": return true
         default: return false
         }
     }
@@ -2105,6 +2173,7 @@ final class ChapterEditorStore: ObservableObject {
         let current = currentChapter.flatMap { $0.id == remote.id ? $0 : nil }
         let changedReaderInputs = current.map { Self.readerInputsChanged(from: $0, to: remote) } ?? false
         let changedCheckerInput = changedReaderInputs || (current.map { $0.draftText != remote.draftText } ?? false)
+        if remote.status == "finalized" || current?.draftText != remote.draftText { draftUndo = nil }
         if changedReaderInputs { markReaderBackgroundStale() }
         currentChapter = remote
         sync.cache.saveChapter(remote)
@@ -2138,32 +2207,6 @@ final class ChapterEditorStore: ObservableObject {
         default:
             break
         }
-    }
-}
-
-struct ChapterPatchPayload: Encodable, Sendable {
-    var title: String
-    var user_prompt: String
-    var author_note: String
-    var draft_text: String
-    var headline: String
-    var long_summary: String
-    var state_changes: [JSONValue]
-    var unresolved_items: [JSONValue]
-    var atomic_memories: [JSONValue]
-    var character_links: [ChapterLink]
-
-    init(_ chapter: Chapter) {
-        title = chapter.title
-        user_prompt = chapter.userPrompt
-        author_note = chapter.authorNote
-        draft_text = chapter.draftText
-        headline = chapter.headline
-        long_summary = chapter.longSummary
-        state_changes = chapter.stateChanges
-        unresolved_items = chapter.unresolvedItems
-        atomic_memories = chapter.atomicMemories
-        character_links = chapter.characterLinks
     }
 }
 

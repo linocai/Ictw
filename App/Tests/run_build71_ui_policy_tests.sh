@@ -32,9 +32,7 @@ def block(s,start):
     return s[start:end]
 def member(s,needle): return block(s,s.index(needle)).replace('private ', '',1)
 mac=(root/'../LinoIMac/V2/V2MacDeskRoot.swift').read_text()
-ios=(root/'../LinoI/V2IOS/V2IOSSettingsAndExport.swift').read_text()
-model=ios[ios.index('private struct V2IOSBookModelEditor: View'):ios.index('private struct V2IOSProfileEditor: View')]
-peripheral=(root/'../LinoI/V2IOS/V2IOSPeripheralViews.swift').read_text()
+settings=(root/'../LinoI/V2Shared/V31RoleSettingsView.swift').read_text()
 book=(root/'../LinoI/V2IOS/V2IOSBookshelfView.swift').read_text()
 book=book[book.index('private struct V2IOSNewBookSheet: View'):]
 shortcuts=[]
@@ -49,20 +47,17 @@ newbook=block(book,book.index('V2IOSPrimaryButton(title: creating'))
 newbook='func create() {'+newbook.split(' {',1)[1]
 assert 'TextField("书名", text: $title)\n                    .disabled(creating)' in book
 assert 'TextEditor(text: $world)\n                    .disabled(creating)' in book
-assert '.interactiveDismissDisabled(leaveCoordinator.blocksDismissal)' in ios
-assert '.navigationBarBackButtonHidden(isDirty || saving)' in model
-assert 'guard !initialized else { return }' in model
-assert '.onChange(of: isDirty)' in model and '.onChange(of: saving)' in model
-assert 'Button("返回", action: requestDismiss)' in model and 'Button("完成", action: requestDismiss)' in model
+assert '.interactiveDismissDisabled(dirty || busy)' in settings
+assert 'if dirty { confirmDiscard = true }' in settings
+assert 'try await agents.saveRoleSettings(' in settings
+assert 'guard !busy else { return }' in settings
 text=(root/'Build71FormLifecycleTests.swift').read_text()
 for key,value in {
- 'COORDINATOR': '@MainActor\n'+member(peripheral,'final class V2IOSCharacterSheetLeaveCoordinator:'),
  'SHORTCUTS':'\n'.join(shortcuts),
- 'MODEL_METHODS':'\n'.join(member(model,needle) for needle in ['private var isDirty:', 'private func requestDismiss(', 'private func syncSheetLeaveCoordinator(', 'private func save(', 'private func load(', 'private func recoverLoadedDraft(']),
  'NEW_BOOK':newbook,
 }.items(): text=text.replace('// BUILD71:'+key,value)
 assert '// BUILD71:' not in text
 out.write_text(text)
 PY
-xcrun swiftc -parse-as-library -swift-version 6 "$validation_run/forms.swift" -o "$validation_run/forms"
+xcrun swiftc -parse-as-library -swift-version 6 "$source_dir/../LinoI/Models/AgentSettingsModels.swift" "$validation_run/forms.swift" -o "$validation_run/forms"
 "$validation_run/forms"

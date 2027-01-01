@@ -13,10 +13,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.auth import require_token
 from app.config import get_settings
 import app.db as db_module
-from app.models import Chapter, ChapterArchiveRevision, ChapterDraftCandidate, JobRun
+from app.models import Chapter, JobRun
 from app.models.entities import utc_now, uuid_str
 from app.llm.factory import LLMConfigurationError
-from app.routers import books, chapters, characters, settings
+from app.routers import books, chapters, characters, inspirations, search, settings
 from app.services.personas import seed_defaults
 from app.services.content_revisions import bump_content_revision
 
@@ -24,8 +24,8 @@ from app.services.content_revisions import bump_content_revision
 # reads it back to confirm the running build. `EXPECTED_ALEMBIC_HEAD` is
 # asserted against the real migration head by the test suite, so it cannot
 # drift silently.
-APP_VERSION = "3.0"
-EXPECTED_ALEMBIC_HEAD = "20261002_0016"
+APP_VERSION = "3.1"
+EXPECTED_ALEMBIC_HEAD = "20270101_0017"
 logger = logging.getLogger(__name__)
 
 
@@ -38,8 +38,6 @@ def _sop_request_stage(route: str, method: str) -> str:
         return "accepting"
     if "/check" in route or "/checker/" in route:
         return "checking"
-    if "/archive" in route or "/extract" in route:
-        return "extracting"
     if "/write" in route:
         return "preflight"
     return "unknown"
@@ -63,65 +61,33 @@ async def lifespan(app: FastAPI):
 
 def recover_interrupted_chapters(db) -> None:
     runs = db.scalars(select(JobRun).where(JobRun.phase.notin_(["done", "failed", "cancelled"]))).all()
+    stages = {
+        "selecting_memory": "reader",
+        "writing": "writer",
+        "validating": "writer",
+        "checking": "checker",
+    }
     for run in runs:
         interrupted_phase = run.phase
-        v3 = (run.model_binding_snapshot or {}).get("protocol_version") == "production-input-v4"
-        roles = {
-            "selecting_memory": "reader" if v3 else "memory_selector", "writing": "writer",
-            "validating": "writer", "checking": "checker", "extracting": "extractor",
-        }
         context = dict(run.error_context) if isinstance(run.error_context, dict) else {}
         context["interrupted_phase"] = interrupted_phase
-        if interrupted_phase in roles:
-            context["agent_role"] = roles[interrupted_phase]
-        context["failure_stage"] = {
-            "selecting_memory": "selecting_memory", "writing": "writing",
-            "validating": "validating", "checking": "checking", "extracting": "extracting",
-        }.get(interrupted_phase, "extracting" if run.kind == "extract" else "preflight")
-        if run.kind == "extract" and run.archive_revision_id:
-            revision = db.get(ChapterArchiveRevision, run.archive_revision_id)
-            chapter = db.get(Chapter, run.chapter_id)
-            if chapter is not None and chapter.status == "finalized":
-                context["manuscript_state"] = "accepted"
-                run.phase, run.error_code, run.error_message = "failed", "interrupted", "服务重启，归档任务中断"
-                if revision is not None and revision.status in {"pending", "extracting"}:
-                    revision.status, revision.error_code, revision.error_message = "failed", "interrupted", "服务重启，归档任务中断"
-                    revision.finished_at = utc_now()
-                recovered_archive_status = "complete" if chapter.active_archive_revision_id else "failed"
-                if chapter.archive_status != recovered_archive_status:
-                    chapter.archive_status = recovered_archive_status
-                    bump_content_revision(chapter)
-            else:
-                context["manuscript_state"] = "unknown"
-                run.phase, run.error_code, run.error_message = "cancelled", "archive_reopened", "章节已重开，归档任务已取消"
-                if revision is not None and revision.status in {"pending", "extracting"}:
-                    revision.status, revision.error_code, revision.error_message = "stale", "archive_reopened", "章节已重开，归档结果已失效"
-                    revision.is_active = False
-                    revision.finished_at = utc_now()
-            # The currentness contract compares this stamp with chapter.updated_at.
-            # Flush archive recovery first, just as the Writer branch does below.
-            run.error_context = dict(context)
-            db.flush()
-            run.finished_at = utc_now()
-            continue
+        if interrupted_phase in stages:
+            context["agent_role"] = stages[interrupted_phase]
+        context["failure_stage"] = interrupted_phase if interrupted_phase in stages else "preflight"
         chapter = db.get(Chapter, run.chapter_id)
-        if chapter is not None and chapter.status in {"writing", "extracting"}:
+        if chapter is not None and chapter.status == "writing":
             chapter.status = "draft_ready" if chapter.draft_text.strip() else "draft"
             bump_content_revision(chapter)
-            # Stamp the JobRun after the authoritative visible recovery state.
             db.flush()
         if chapter is None:
             context["manuscript_state"] = "unknown"
         elif chapter.status == "finalized":
             context["manuscript_state"] = "accepted"
-        elif v3 and interrupted_phase == "checking":
-            # 3.0 commits the visible draft before calling Checker.
+        elif interrupted_phase == "checking":
             context["manuscript_state"] = "visible_draft_retained"
-        elif context["failure_stage"] == "checking" and run.candidate_id and isinstance(run.input_snapshot, dict) and isinstance(run.input_snapshot.get("draft"), dict) and run.input_snapshot["draft"].get("source") == "candidate" and db.get(ChapterDraftCandidate, run.candidate_id) is not None:
-            context["manuscript_state"] = "generated_candidate_retained"
         else:
             context["manuscript_state"] = "unchanged"
-        run.error_context = dict(context)
+        run.error_context = context
         run.phase = "failed"
         run.error_code = "interrupted"
         run.error_message = "服务重启，任务中断"
@@ -255,6 +221,8 @@ def create_app() -> FastAPI:
     app.include_router(books.router, prefix=prefix, dependencies=deps)
     app.include_router(characters.router, prefix=prefix, dependencies=deps)
     app.include_router(chapters.router, prefix=prefix, dependencies=deps)
+    app.include_router(inspirations.router, prefix=prefix, dependencies=deps)
+    app.include_router(search.router, prefix=prefix, dependencies=deps)
     app.include_router(settings.router, prefix=prefix, dependencies=deps)
     return app
 

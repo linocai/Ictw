@@ -1,154 +1,190 @@
 import SwiftUI
 
 struct V2IOSChapterRailView: View {
+    let openSearch: () -> Void
+
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var workspace: WorkspaceStore
     @EnvironmentObject private var editor: ChapterEditorStore
     @EnvironmentObject private var inspiration: InspirationCreatorStore
     @EnvironmentObject private var characters: CharactersStore
-    @EnvironmentObject private var agents: AgentSettingsStore
     @EnvironmentObject private var sync: ClientSyncStore
     @State private var showingWorld = false
     @State private var showingCharacters = false
     @State private var showingBookSettings = false
     @State private var showingExport = false
-    @State private var showingGlobalSettings = false
+    @State private var creatingChapter = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if workspace.isLoading && workspace.chapters.isEmpty {
-                Spacer(); ProgressView(); Spacer()
-            } else {
-                List {
-                    ForEach(workspace.chapters) { chapter in
-                        NavigationLink(value: chapter) { V2IOSChapterRailRow(chapter: chapter) }
-                            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-                            .listRowBackground(Color.clear)
-                    }
-                    Button { Task { await workspace.createChapter() } } label: {
-                        Label("新建章节", systemImage: "plus")
-                            .font(V2DeskType.control(13, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(minHeight: 52)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!sync.networkActionsAvailable)
-                    .accessibilityHint(sync.networkActionsAvailable ? "" : "离线时不能新建章节")
-                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 4, trailing: 20))
-                    .listRowBackground(Color.clear)
+            HStack(spacing: 8) {
+                railAccess("人物卡", symbol: "person.2", detail: "\(characters.characters.count)") { showingCharacters = true }
+                railAccess("世界观", symbol: "globe.asia.australia") { showingWorld = true }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 14)
+            Divider().padding(.horizontal, 18)
+            HStack {
+                Text("章节").font(.headline)
+                Spacer()
+                Button(action: openSearch) {
+                    Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .accessibilityLabel("搜索本书")
+            }
+            .padding(.horizontal, 18)
+            if workspace.isLoading && workspace.chapters.isEmpty {
+                Spacer()
+                ProgressView()
+                Spacer()
+            } else if workspace.chapters.isEmpty {
+                Spacer()
+                ContentUnavailableView("还没有章节", systemImage: "list.bullet",
+                                       description: Text("新建章节后开始创作。"))
+                Spacer()
+            } else {
+                chapterList
             }
             railFooter
         }
-        .task(id: session.currentBook?.id) {
-            guard let book = session.currentBook else { return }
-            let contextID = session.bookContextID
-            await workspace.load(bookId: book.id)
-            guard !Task.isCancelled, session.bookContextID == contextID, session.currentBook?.id == book.id else { return }
-            await characters.load(bookId: book.id)
-            guard !Task.isCancelled, session.bookContextID == contextID, session.currentBook?.id == book.id else { return }
-            await agents.load()
-        }
-        .refreshable {
-            guard let book = session.currentBook else { return }
-            let contextID = session.bookContextID
-            await workspace.load(bookId: book.id)
-            guard !Task.isCancelled, session.bookContextID == contextID, session.currentBook?.id == book.id else { return }
-            await characters.load(bookId: book.id)
-        }
-        .sheet(isPresented: $showingWorld) { V2IOSWorldEditorView().presentationCornerRadius(V2DeskMetric.sheetCornerRadius) }
-        .sheet(isPresented: $showingCharacters) { V2IOSCharactersView().presentationCornerRadius(V2DeskMetric.sheetCornerRadius) }
+        .v2IOSPage()
+        .task(id: session.currentBook?.id) { await refresh() }
+        .sheet(isPresented: $showingWorld) { V2IOSWorldEditorView() }
+        .sheet(isPresented: $showingCharacters) { V2IOSCharactersView() }
         .sheet(isPresented: $showingBookSettings) {
             V2IOSBookSettingsView()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
         .sheet(isPresented: $showingExport) {
-            V2IOSExportSheet(currentChapterID: nil)
+            V2IOSExportSheet(currentChapterID: workspace.chapters.first(where: { $0.id == recentChapterID })?.id)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
-        }
-        .sheet(isPresented: $showingGlobalSettings) {
-            V2IOSSettingsView()
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
     }
 
+    @AppStorage("ictw.ios.recentChapter", store: DebugRuntimeConfiguration.defaults)
+    private var recentChapterID = ""
+
     private var header: some View {
-        HStack(spacing: 7) {
-            V2IOSBackButton(action: {
-                guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
-                session.closeBook()
-            }, label: "返回书架")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(session.currentBook?.title.v2IOSTrimmed.isEmpty == false ? session.currentBook!.title : "未命名书籍")
-                    .font(V2DeskType.prose(18, weight: .semibold)).lineLimit(1)
-                Text("章节")
-                    .font(V2DeskType.control(11)).foregroundStyle(Color.secondary)
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                V2IOSBackButton(action: returnToShelf, label: "书架")
+                Spacer()
+                Button(action: createChapter) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 20))
+                        .frame(width: 44, height: 44)
+                }
+                .disabled(creatingChapter || !sync.networkActionsAvailable)
+                .accessibilityLabel("新建章节")
             }
-            if !sync.isOnline { V2DeskSyncPill(state: .offline, compact: true) }
-            Spacer()
-            Menu {
-                Button("书设置") { showingBookSettings = true }
-                Button("导出正文") { showingExport = true }
-                Button("全局设置") { showingGlobalSettings = true }
-            } label: {
-                Text("设置").font(V2DeskType.control(12.5, weight: .medium)).frame(width: 52, height: 44)
+            if let book = session.currentBook {
+                HStack(spacing: 14) {
+                    V2IOSBookCover(id: book.id, width: 62)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(book.title.v2IOSTrimmed.isEmpty ? "未命名书籍" : book.title)
+                            .font(.title2.weight(.bold))
+                            .accessibilityAddTraits(.isHeader)
+                            .lineLimit(2)
+                        Text("\(max(book.chapterCount, workspace.chapters.count)) 章 · \(workspace.chapters.count(where: { $0.status == "finalized" })) 章已定稿")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 18)
+        .padding(.bottom, 14)
+    }
+
+    private var chapterList: some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(workspace.chapters.sorted(by: { $0.index > $1.index })) { chapter in
+                    Button {
+                        guard editor.persistLocalDraftIfNeeded() else { return }
+                        workspace.replaceCurrentDestination(with: chapter)
+                    } label: {
+                        HStack(spacing: 13) {
+                            Text(chapter.index.formatted(.number.precision(.integerLength(2...))))
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 24, alignment: .leading)
+                            Text(chapter.title.v2IOSTrimmed.isEmpty ? "未命名章节" : chapter.title)
+                                .font(.body.weight(chapter.id == recentChapterID ? .semibold : .regular))
+                                .lineLimit(2)
+                            Spacer(minLength: 5)
+                            if chapter.status != "finalized" {
+                                Image(systemName: "pencil").font(.subheadline)
+                                    .foregroundStyle(V2IOSColors.blue)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 49, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .foregroundStyle(chapter.id == recentChapterID ? V2IOSColors.blue : Color.primary)
+                        .background(chapter.id == recentChapterID ? V2IOSColors.blue.opacity(0.11) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(chapter.status == "finalized" ? "已定稿" : "创作中")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .refreshable { await refresh() }
+    }
+
+    private func railAccess(_ title: String, symbol: String, detail: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).foregroundStyle(V2IOSColors.blue)
+                Text(title).foregroundStyle(.primary)
+                if let detail { Text(detail).foregroundStyle(.secondary).font(.caption) }
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(maxWidth: .infinity, minHeight: 45)
+            .background(V2IOSColors.fill, in: RoundedRectangle(cornerRadius: 11))
+        }
+        .buttonStyle(.plain)
     }
 
     private var railFooter: some View {
-        HStack(spacing: 0) {
-            V2IOSRailFooterButton(title: "人物 \(characters.characters.count)", action: { showingCharacters = true })
-            V2IOSRailFooterButton(title: "世界观", action: { showingWorld = true })
-            V2IOSRailFooterButton(title: "导出", action: { showingExport = true })
+        HStack {
+            Button { showingExport = true } label: {
+                Label("导出", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            Button { showingBookSettings = true } label: {
+                Label("本书设置", systemImage: "gear").frame(maxWidth: .infinity, minHeight: 44)
+            }
         }
-        .padding(.horizontal, 8).padding(.vertical, 7)
-        .background(Color.secondary.opacity(0.06))
-        .overlay(alignment: .top) { Divider() }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(.primary)
+        .v2IOSDock()
     }
-}
 
-private struct V2IOSChapterRailRow: View {
-    let chapter: ChapterSummary
-    @Environment(\.colorScheme) private var colorScheme
+    private func refresh() async {
+        guard let bookID = session.currentBook?.id else { return }
+        let contextID = session.bookContextID
+        await workspace.refreshChapters(bookId: bookID)
+        guard !Task.isCancelled, session.bookContextID == contextID, session.currentBook?.id == bookID else { return }
+        await characters.load(bookId: bookID)
+    }
 
-    var body: some View {
-        HStack(spacing: 10) {
-            V2DeskStatusMark(marker: marker, diameter: 7)
-            Text("\(chapter.index)").font(V2DeskType.chapterNumber(13)).foregroundStyle(V2DeskPalette.color(.tertiaryInk, scheme: colorScheme)).frame(width: 20, alignment: .trailing)
-            Text(chapter.title.v2IOSTrimmed.isEmpty ? "第 \(chapter.index) 章" : chapter.title)
-                .font(V2DeskType.control(13.5, weight: chapter.status == "finalized" ? .regular : .medium))
-                .lineLimit(1)
-            Spacer()
+    private func returnToShelf() {
+        guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+        session.closeBook()
+    }
+
+    private func createChapter() {
+        guard !creatingChapter, sync.networkActionsAvailable, editor.persistLocalDraftIfNeeded() else { return }
+        creatingChapter = true
+        Task {
+            defer { creatingChapter = false }
+            await workspace.createChapter()
         }
-        .padding(.vertical, 11)
-        .contentShape(Rectangle())
-    }
-
-    private var marker: V2DeskMarker {
-        chapter.status == "finalized" ? .confirmed : .notYetHappened
-    }
-}
-
-private struct V2IOSRailFooterButton: View {
-    let title: String
-    let action: () -> Void
-    var body: some View {
-        Button(title, action: action)
-            .font(V2DeskType.control(11.5, weight: .medium))
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .buttonStyle(.plain)
     }
 }

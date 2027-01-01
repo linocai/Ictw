@@ -121,9 +121,6 @@ def test_reader_key_covers_raw_chapter_task_card_and_effective_model(db):
 
     baseline = key()
     target.draft_text = "改了未定稿。"
-    source.long_summary = "旧归档摘要。"
-    source.archive_status = "failed"
-    character.dynamic_fields["旧状态"] = "旧归档状态。"
     db.flush()
     assert key() == baseline
 
@@ -132,9 +129,6 @@ def test_reader_key_covers_raw_chapter_task_card_and_effective_model(db):
     changes(source, "status", "draft_ready")
     changes(target, "title", "新标题")
     changes(target, "user_prompt", "观察窗框。")
-    target.exempted_character_names = ["柳舟"]
-    db.flush()
-    assert key() == baseline
     changes(book, "world_setting", "灯在门外。")
     changes(character, "fixed_profile", "戴布帽。")
     changes(persona, "system_prompt", "核对后整理。")
@@ -192,19 +186,11 @@ def test_verified_background_can_be_read_and_reused_without_model(db):
     assert reader_background(db, target) == {"text": "第二次整理。", "stale": True}
 
 
-def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeypatch):
-    def avoid_archive(*args, **kwargs):
-        pytest.fail("v4 consulted the archived state")
-
-    monkeypatch.setattr(production_context, "_projection_before", avoid_archive)
-    monkeypatch.setattr(production_context, "production_readiness", avoid_archive)
-    monkeypatch.setattr(production_context, "_history_blocks", avoid_archive)
-
+def test_v4_references_selected_cards_and_keeps_a_compact_input_proof(db):
     book = Book(title="测试卷", world_setting=" \n所有房间都朝东。 ")
     source = Chapter(book=book, index=1, status="finalized", draft_text="前章仅 Reader 可见原文。")
     target = Chapter(book=book, index=2, title="风向", user_prompt=" \n周青关窗。  ",
-                     draft_text="周青关窗。孙琴在门口出现。曾柳说话。张昭坐下。",
-                     exempted_character_names=["曾柳"])
+                     draft_text="周青关窗。孙琴在门口出现。曾柳说话。张昭坐下。")
     selected = Character(book=book, name="周青", role="访客", fixed_profile=" \n携带一块蓝布。 ")
     unselected = Character(book=book, name="孙琴", fixed_profile="未选卡片原文。")
     db.add_all([source, target, selected, unselected] + [
@@ -215,7 +201,7 @@ def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeyp
     db.flush()
 
     background = "有人在上一章关过窗。"
-    snapshot = make_snapshot(db, target, target.draft_text, key=reader_input_key(db, target), background=background)
+    snapshot = make_snapshot(target, target.draft_text, key=reader_input_key(db, target), background=background)
     message = writer_message(snapshot)
     assert snapshot["protocol_version"] == "production-input-v4"
     assert snapshot["reference_context"] in message
@@ -234,10 +220,11 @@ def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeyp
     unselected.name = "无关更名"
     db.flush()
     assert production_context.is_frozen_input_current(db, target, snapshot)
-    catalog = {entry["id"]: entry["text"] for entry in snapshot["source_catalog"]}
-    assert catalog["reader_background"] == background
-    assert catalog["bible"] == target.user_prompt
-    assert production_context.is_frozen_input_current(db, target, snapshot)
+    proof = production_context.input_proof(snapshot)
+    assert set(proof) == {
+        "protocol_version", "chapter", "draft", "reader_key", "reader_background_sha256", "input_fingerprint",
+    }
+    assert production_context.is_frozen_input_current(db, target, proof)
 
     db.add(JobRun(chapter_id=target.id, kind="reader", phase="done", memory_context={
         "reader_key": snapshot["reader_key"], "reader_background": "同一份原文重新整理。",
@@ -246,13 +233,14 @@ def test_v4_references_selected_cards_without_name_scans_or_archives(db, monkeyp
     assert reader_background(db, target) == {"text": "同一份原文重新整理。", "stale": False}
     assert production_context.is_frozen_input_current(db, target, snapshot)
 
-    tampered = deepcopy(snapshot)
-    tampered["source_catalog"][-1]["text"] = "替换的背景。"
+    tampered = deepcopy(proof)
+    tampered["reader_background_sha256"] = "0" * 64
     assert not production_context.is_frozen_input_current(db, target, tampered)
 
+    original_text = target.draft_text
     target.draft_text += "作者写了新一句。"
     assert not production_context.is_frozen_input_current(db, target, snapshot)
-    target.draft_text = catalog["draft"]
+    target.draft_text = original_text
     source.draft_text += "定稿也修订了。"
     db.flush()
     assert not production_context.is_frozen_input_current(db, target, snapshot)

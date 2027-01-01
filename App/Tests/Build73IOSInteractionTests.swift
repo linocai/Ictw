@@ -23,21 +23,14 @@ extension String { var v2IOSTrimmed: String { trimmingCharacters(in: .whitespace
     var writingPhase: ChapterWritingPhase = .idle
     var isSaving = false
     var checkerRefreshing = false
-    var previewRequests = 0
     var rewriteRequests = 0
     var reopenRequests = 0
     var saveRequests = 0
-    private var preview: CheckedContinuation<RewriteImpactPreview?, Never>?
     private var operation: CheckedContinuation<Void, Never>?
-    func loadRewriteImpact() async -> RewriteImpactPreview? {
-        previewRequests += 1
-        return await withCheckedContinuation { preview = $0 }
-    }
-    func finishPreview() { let held = preview; preview = nil; held?.resume(returning: nil) }
-    func rewrite(continuationIsCurrent: @MainActor () -> Bool = { true }) async -> ChapterRewriteOutcome {
+    func generate(continuationIsCurrent: @MainActor () -> Bool) async -> Chapter? {
         rewriteRequests += 1
         await withCheckedContinuation { operation = $0 }
-        return .succeeded(currentChapter!)
+        return continuationIsCurrent() ? currentChapter : nil
     }
     func reopen() async -> Chapter? { reopenRequests += 1; return currentChapter }
     func save() async {
@@ -65,68 +58,52 @@ func makeChapter() throws -> Chapter {
             checks += 1
             if !result() { throw Failure(reason: reason) }
         }
-        try expect(V2DeskChapterFace.allCases.map(\.rawValue) == ["intent", "manuscript", "background", "evidence"],
-            "Tabs and swipe pages must keep the same chapter face order and stable identifiers")
         func settle() async { for _ in 0..<25 { await Task.yield() } }
         let session = AppSession(), workspace = WorkspaceStore(), editor = ChapterEditorStore()
         let actions = V2IOSChapterActionCoordinator()
         func start(_ reopen: Bool = false) {
-            actions.startPreview(reopen: reopen, chapterID: "chapter-a", bookID: "book-a",
-                editor: editor, session: session, workspace: workspace)
+            actions.requestConfirmation(reopen: reopen, chapter: editor.currentChapter!, editor: editor, session: session, workspace: workspace)
         }
-        start(); start(true); start()
-        try expect(actions.preparing && actions.busy, "All rewrite entries must share one synchronous preview gate")
-        await settle()
-        try expect(editor.previewRequests == 1, "Menu/dock double taps must send one preview")
-        actions.run(editor: editor) { await editor.save() }
-        await settle()
-        try expect(editor.saveRequests == 0, "A preview must block a competing explicit save")
-        editor.finishPreview(); await settle()
-        try expect(actions.showingRewrite && actions.busy, "Failed preview still needs the conservative shared confirmation")
-        start(true); await settle()
-        try expect(editor.previewRequests == 1, "Confirmation must retain the gate against reopen")
-        actions.confirm(reopen: false, editor: editor, session: session, workspace: workspace)
-        actions.confirm(reopen: false, editor: editor, session: session, workspace: workspace)
-        await settle()
-        try expect(editor.rewriteRequests == 1 && actions.running, "Repeated confirmation must neither duplicate rewrite nor release its gate")
+        func confirm(_ reopen: Bool = false) {
+            actions.confirm(reopen: reopen, editor: editor, session: session, workspace: workspace)
+        }
+        start()
+        try expect(actions.showingRewrite && editor.rewriteRequests == 0, "Confirmation must precede generation")
+        confirm(); confirm(); await settle()
+        try expect(editor.rewriteRequests == 1 && actions.running, "Rapid confirmation must issue one generation")
         editor.finishOperation(); await settle()
-        try expect(!actions.busy && workspace.refreshed == ["book-a"], "Completed rewrite must release the gate and refresh its book")
-        for mutation in 0..<5 {
-            let a = V2IOSChapterActionCoordinator(), e = ChapterEditorStore(), s = AppSession(), w = WorkspaceStore()
-            a.startPreview(chapterID: "chapter-a", bookID: "book-a", editor: e, session: s, workspace: w)
-            await settle()
-            switch mutation {
-            case 0: s.bookContextID = UUID()
-            case 1: w.chapterPath = [.init(id: "chapter-b")]
-            case 2: w.chapterNavigationID = UUID() // same-ID reentry
-            case 3: e.editingSessionID = UUID()
-            default: e.currentChapter?.status = "finalized"
+        editor.currentChapter?.status = "finalized"
+        start()
+        try expect(!actions.busy, "Finalized work must first reopen")
+        start(true); confirm(true); await settle()
+        try expect(editor.reopenRequests == 1, "Reopen must reach the store")
+        editor.currentChapter?.status = "draft_ready"
+        for change in 0..<8 {
+            start()
+            switch change {
+            case 0: session.bookContextID = UUID()
+            case 1: editor.editingSessionID = UUID()
+            case 2: workspace.chapterNavigationID = UUID()
+            case 3: editor.currentChapter?.userPrompt += "修改"
+            case 4: editor.currentChapter?.draftText += "删改"
+            case 5: editor.writingPhase = .accepting
+            case 6: editor.sync.networkActionsAvailable = false
+            default: actions.invalidate()
             }
-            e.finishPreview(); await settle()
-            try expect(!a.busy && !a.showingRewrite, "Stale visit or acceptance must discard the late preview")
-            a.confirm(reopen: false, editor: e, session: s, workspace: w); await settle()
-            try expect(e.rewriteRequests == 0, "An invalidated receipt must never rewrite")
+            confirm(); await settle()
+            try expect(!actions.busy && editor.rewriteRequests == 1, "Stale confirmation must not overwrite new work")
+            editor.sync.networkActionsAvailable = true
+            editor.writingPhase = .idle
         }
-        let undispatched = V2IOSChapterActionCoordinator(), undispatchedEditor = ChapterEditorStore()
-        undispatched.startPreview(chapterID: "chapter-a", bookID: "book-a", editor: undispatchedEditor, session: session, workspace: workspace)
-        workspace.chapterNavigationID = UUID(); await settle()
-        try expect(undispatchedEditor.previewRequests == 0 && !undispatched.busy,
-            "Navigation before the preview Task starts must not send an old preview")
-        start(); await settle(); editor.finishPreview(); await settle()
-        actions.invalidate()
-        actions.confirm(reopen: false, editor: editor, session: session, workspace: workspace); await settle()
-        try expect(editor.rewriteRequests == 1, "Cancelling the confirmation must revoke its receipt")
-        start(); await settle(); editor.finishPreview(); await settle()
-        workspace.chapterNavigationID = UUID()
-        actions.confirm(reopen: false, editor: editor, session: session, workspace: workspace); await settle()
-        try expect(editor.rewriteRequests == 1 && !actions.busy, "Confirmation must revalidate same-ID navigation ownership")
+        start(); confirm(); workspace.chapterNavigationID = UUID(); await settle()
+        try expect(editor.rewriteRequests == 1, "Navigation before dispatch cancels old actions")
         let beforeSave = editor.saveRequests
         actions.run(editor: editor) { await editor.save() }
         actions.run(editor: editor) { await editor.save() }
         await settle()
         try expect(editor.saveRequests == beforeSave + 1 && actions.running, "Explicit save double taps must issue one actual callback")
         start(); await settle()
-        try expect(!actions.preparing, "An active save cannot open a rewrite preview")
+        try expect(!actions.showingRewrite, "An active save cannot offer regeneration")
         editor.finishOperation(); await settle()
         actions.run(editor: editor) { await editor.save() }
         editor.editingSessionID = UUID(); await settle()

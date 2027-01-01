@@ -77,20 +77,17 @@ def raise_write_conflict(
     )
 
 
-def require_absent_revision(if_match: str | None) -> int | None:
-    """Accept ``If-Match: 0`` only for a resource that does not yet exist.
-
-    A local override has no server revision before its first creation.  New
-    clients therefore use zero to make that create conditional, while legacy
-    requests without a header retain their existing last-write-wins behavior.
-    """
+def require_absent_revision(
+    if_match: str | None, *, current_revision: int, resource_type: str, resource_id: str,
+) -> int | None:
+    """Match initial absence (zero) or the revision issued by a deletion."""
     submitted = _parse_if_match(if_match, allow_zero=True)
-    if submitted is not None and submitted != 0:
+    if submitted is not None and submitted != current_revision:
         raise_write_conflict(
-            resource_type="missing_resource",
-            resource_id="missing",
+            resource_type=resource_type,
+            resource_id=resource_id,
             submitted_revision=submitted,
-            current_revision=0,
+            current_revision=current_revision,
         )
     return submitted
 

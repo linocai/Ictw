@@ -12,7 +12,6 @@
 		65C46591C74D498F983A3714 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */; };
 		2871FC1298B95B6B633B4A2F /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F2714B11861F74B61EC79F /* LibraryModels.swift */; };
 		598493A395442E9DD11646B3 /* ExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2698FED16B198852915FEB8 /* ExportModels.swift */; };
-		ED068C1FC621D058D7AD846F /* ArchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */; };
 		1CC645B3589A118EC0616E1A /* ChapterModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 979B686BEF6B0382CFF6D940 /* ChapterModels.swift */; };
 		D1C2A856FF833C23CA15AFCE /* AgentSettingsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */; };
 		1E7515AF32E297F28E41702F /* CheckerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507406830CC21D517DF33D68 /* CheckerModels.swift */; };
@@ -41,7 +40,6 @@
 		F0C95DFA1F633322DA76B7C8 /* CoreModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */; };
 		DD469700104425A25B4DD179 /* LibraryModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F2714B11861F74B61EC79F /* LibraryModels.swift */; };
 		E2385EB76B3C3FD0DDB6C207 /* ExportModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2698FED16B198852915FEB8 /* ExportModels.swift */; };
-		D937C0EBD5234610D9EEF29A /* ArchiveModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */; };
 		B95FA89810D64846E99C0822 /* ChapterModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 979B686BEF6B0382CFF6D940 /* ChapterModels.swift */; };
 		6813D2A231F2E4118B773310 /* AgentSettingsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */; };
 		D93A2639B07F96FA4D26F5A6 /* CheckerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507406830CC21D517DF33D68 /* CheckerModels.swift */; };
@@ -67,9 +65,13 @@
 		7A894EB02E3A48D195E12725 /* V2ChapterDeletionNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BEE67D2D7654D87B021B3BE /* V2ChapterDeletionNavigation.swift */; };
 		C00000000000000000000101 /* V2IOSBookshelfView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000311 /* V2IOSBookshelfView.swift */; };
 		C00000000000000000000102 /* V2IOSChapterDeskView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000312 /* V2IOSChapterDeskView.swift */; };
+		D32000000000000000000002 /* V31ReadingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D32000000000000000000302 /* V31ReadingStore.swift */; };
+		D31000000000000000000002 /* V31RoleSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31000000000000000000302 /* V31RoleSettingsView.swift */; };
 		C00000000000000000000103 /* V2IOSChapterFaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000313 /* V2IOSChapterFaces.swift */; };
 		C00000000000000000000104 /* V2IOSChapterRailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000314 /* V2IOSChapterRailView.swift */; };
 		C00000000000000000000105 /* V2IOSPeripheralViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000315 /* V2IOSPeripheralViews.swift */; };
+		D32000000000000000000012 /* V31ReadingStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D32000000000000000000302 /* V31ReadingStore.swift */; };
+		D31000000000000000000012 /* V31RoleSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31000000000000000000302 /* V31RoleSettingsView.swift */; };
 		C00000000000000000000106 /* V2IOSPrimitives.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000316 /* V2IOSPrimitives.swift */; };
 		C00000000000000000000107 /* V2IOSRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000317 /* V2IOSRootView.swift */; };
 		C00000000000000000000108 /* V2IOSSettingsAndExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000318 /* V2IOSSettingsAndExport.swift */; };
@@ -93,7 +95,6 @@
 		DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreModels.swift; sourceTree = "<group>"; };
 		51F2714B11861F74B61EC79F /* LibraryModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryModels.swift; sourceTree = "<group>"; };
 		B2698FED16B198852915FEB8 /* ExportModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportModels.swift; sourceTree = "<group>"; };
-		BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchiveModels.swift; sourceTree = "<group>"; };
 		979B686BEF6B0382CFF6D940 /* ChapterModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChapterModels.swift; sourceTree = "<group>"; };
 		F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSettingsModels.swift; sourceTree = "<group>"; };
 		507406830CC21D517DF33D68 /* CheckerModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CheckerModels.swift; sourceTree = "<group>"; };
@@ -126,6 +127,8 @@
 		C00000000000000000000311 /* V2IOSBookshelfView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSBookshelfView.swift; sourceTree = "<group>"; };
 		C00000000000000000000312 /* V2IOSChapterDeskView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSChapterDeskView.swift; sourceTree = "<group>"; };
 		C00000000000000000000313 /* V2IOSChapterFaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSChapterFaces.swift; sourceTree = "<group>"; };
+		D32000000000000000000302 /* V31ReadingStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V31ReadingStore.swift; sourceTree = "<group>"; };
+		D31000000000000000000302 /* V31RoleSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V31RoleSettingsView.swift; sourceTree = "<group>"; };
 		C00000000000000000000314 /* V2IOSChapterRailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSChapterRailView.swift; sourceTree = "<group>"; };
 		C00000000000000000000315 /* V2IOSPeripheralViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSPeripheralViews.swift; sourceTree = "<group>"; };
 		C00000000000000000000316 /* V2IOSPrimitives.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = V2IOSPrimitives.swift; sourceTree = "<group>"; };
@@ -216,6 +219,8 @@
 			children = (
 				C00000000000000000000301 /* V2DeskTokens.swift */,
 				C00000000000000000000302 /* V2DeskPresentation.swift */,
+				D32000000000000000000302 /* V31ReadingStore.swift */,
+				D31000000000000000000302 /* V31RoleSettingsView.swift */,
 				C00000000000000000000303 /* V2DeskStatusViews.swift */,
 				7BEE67D2D7654D87B021B3BE /* V2ChapterDeletionNavigation.swift */,
 				B70F00000000000000000003 /* V2ExportDraftGuard.swift */,
@@ -258,7 +263,6 @@
 				DCBF397E9B4DB56F7779FD5B /* CoreModels.swift */,
 				51F2714B11861F74B61EC79F /* LibraryModels.swift */,
 				B2698FED16B198852915FEB8 /* ExportModels.swift */,
-				BF06A6AE05796CA353E0FD6B /* ArchiveModels.swift */,
 				979B686BEF6B0382CFF6D940 /* ChapterModels.swift */,
 				F364AB73D30EDC5AE7227994 /* AgentSettingsModels.swift */,
 				507406830CC21D517DF33D68 /* CheckerModels.swift */,
@@ -383,6 +387,8 @@
 			files = (
 				C00000000000000000000001 /* V2DeskTokens.swift in Sources */,
 				C00000000000000000000002 /* V2DeskPresentation.swift in Sources */,
+				D32000000000000000000002 /* V31ReadingStore.swift in Sources */,
+				D31000000000000000000002 /* V31RoleSettingsView.swift in Sources */,
 				C00000000000000000000003 /* V2DeskStatusViews.swift in Sources */,
 				1CA4799F1DD145B9BB19A939 /* V2ChapterDeletionNavigation.swift in Sources */,
 				B70F00000000000000000004 /* V2ExportDraftGuard.swift in Sources */,
@@ -399,7 +405,6 @@
 				65C46591C74D498F983A3714 /* CoreModels.swift in Sources */,
 				2871FC1298B95B6B633B4A2F /* LibraryModels.swift in Sources */,
 				598493A395442E9DD11646B3 /* ExportModels.swift in Sources */,
-				ED068C1FC621D058D7AD846F /* ArchiveModels.swift in Sources */,
 				1CC645B3589A118EC0616E1A /* ChapterModels.swift in Sources */,
 				D1C2A856FF833C23CA15AFCE /* AgentSettingsModels.swift in Sources */,
 				1E7515AF32E297F28E41702F /* CheckerModels.swift in Sources */,
@@ -427,6 +432,8 @@
 			files = (
 				C00000000000000000000011 /* V2DeskTokens.swift in Sources */,
 				C00000000000000000000012 /* V2DeskPresentation.swift in Sources */,
+				D32000000000000000000012 /* V31ReadingStore.swift in Sources */,
+				D31000000000000000000012 /* V31RoleSettingsView.swift in Sources */,
 				C00000000000000000000013 /* V2DeskStatusViews.swift in Sources */,
 				7A894EB02E3A48D195E12725 /* V2ChapterDeletionNavigation.swift in Sources */,
 				B70F00000000000000000005 /* V2ExportDraftGuard.swift in Sources */,
@@ -440,7 +447,6 @@
 				F0C95DFA1F633322DA76B7C8 /* CoreModels.swift in Sources */,
 				DD469700104425A25B4DD179 /* LibraryModels.swift in Sources */,
 				E2385EB76B3C3FD0DDB6C207 /* ExportModels.swift in Sources */,
-				D937C0EBD5234610D9EEF29A /* ArchiveModels.swift in Sources */,
 				B95FA89810D64846E99C0822 /* ChapterModels.swift in Sources */,
 				6813D2A231F2E4118B773310 /* AgentSettingsModels.swift in Sources */,
 				D93A2639B07F96FA4D26F5A6 /* CheckerModels.swift in Sources */,
@@ -586,7 +592,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				DEVELOPMENT_ASSET_PATHS = "";
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -596,7 +602,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lino.linoi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -612,7 +618,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LinoI/Info.plist;
@@ -621,7 +627,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lino.linoi;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -638,7 +644,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LinoIMac/LinoIMac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -648,7 +654,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lino.linoi.mac;
 				PRODUCT_NAME = ICTW;
 				SDKROOT = macosx;
@@ -664,7 +670,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LinoIMac/LinoIMac.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 81;
+				CURRENT_PROJECT_VERSION = 82;
 				DEVELOPMENT_TEAM = HX73DFL88G;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -674,7 +680,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 27.0;
-				MARKETING_VERSION = 3.0;
+				MARKETING_VERSION = 3.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.lino.linoi.mac;
 				PRODUCT_NAME = ICTW;
 				SDKROOT = macosx;

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any
 
 from app.llm.base import LLMClient, LLMError
-from app.services.context import nonspace_len, normalize_text, scan_known_character_names
+from app.services.context import nonspace_len, normalize_text
 from app.services.personas import compose_system_prompt
 
 
@@ -77,8 +77,6 @@ class InspirationCreatorAgent:
         user_message: str,
         *,
         source_chapter_indexes: Mapping[str, int],
-        known_characters: Sequence[Any],
-        selected_character_ids: set[str],
         audit_attempt: AuditAttempt | None = None,
     ) -> list[InspirationCard]:
         correction = ""
@@ -97,11 +95,9 @@ class InspirationCreatorAgent:
                 cards = validate_inspiration_output(
                     output,
                     source_chapter_indexes=source_chapter_indexes,
-                    known_characters=known_characters,
-                    selected_character_ids=selected_character_ids,
                 )
             except InspirationValidationError as exc:
-                error_code = _validation_error_code(exc.category)
+                error_code = "inspiration_invalid_response"
                 logger.warning(
                     "inspiration_validation_failed attempt=%s category=%s",
                     attempt + 1,
@@ -114,7 +110,7 @@ class InspirationCreatorAgent:
                         + exc.category
                         + "）。请重新给出 3 条真正不同的连贯剧情方向，"
                         "每个 body 必须完整展开到 200–300 个去空白字符并自然收束，"
-                        "不要另拟标题、不要只写一句抽象梗概、不要靠重复凑字；严格遵守 JSON、推进边界、来源与人物白名单。"
+                        "不要另拟标题、不要只写一句抽象梗概、不要靠重复凑字；严格遵守 JSON、推进边界及来源约束。"
                     )
                     continue
                 raise LLMError(
@@ -128,7 +124,7 @@ class InspirationCreatorAgent:
                 if attempt == 0 and exc.code in {"llm_invalid_response", "llm_output_truncated"}:
                     correction = (
                         "\n\n# 程序退回\n上一次结果不是完整合法的 JSON。"
-                        "请重新输出完整 object，并严格遵守 3 条、人物与每个 body 200–300 字。"
+                        "请重新输出完整 object，并严格遵守 3 条与每个 body 200–300 字。"
                     )
                     continue
                 exc.agent_role = "inspiration_creator"
@@ -143,24 +139,10 @@ class InspirationCreatorAgent:
         )
 
 
-def _validation_error_code(category: str) -> str:
-    """Expose a safe specific cause only when every rejected card shares it."""
-    parts = category.split(":", maxsplit=2)
-    if (
-        len(parts) == 3
-        and parts[0] == "insufficient_valid_cards"
-        and parts[2] == "unselected_character"
-    ):
-        return "inspiration_unselected_character"
-    return "inspiration_invalid_response"
-
-
 def validate_inspiration_output(
     output: dict[str, Any],
     *,
     source_chapter_indexes: Mapping[str, int],
-    known_characters: Sequence[Any],
-    selected_character_ids: set[str],
 ) -> list[InspirationCard]:
     if not isinstance(output, dict):
         raise InspirationValidationError("response_shape")
@@ -176,8 +158,6 @@ def validate_inspiration_output(
                 raw,
                 direction_title=DIRECTION_TITLES[len(cards)],
                 source_chapter_indexes=source_chapter_indexes,
-                known_characters=known_characters,
-                selected_character_ids=selected_character_ids,
             )
         except InspirationValidationError as exc:
             rejected_categories.append(exc.category)
@@ -201,8 +181,6 @@ def _validated_card(
     *,
     direction_title: str,
     source_chapter_indexes: Mapping[str, int],
-    known_characters: Sequence[Any],
-    selected_character_ids: set[str],
 ) -> InspirationCard:
     if not isinstance(raw, dict):
         raise InspirationValidationError("card_shape")
@@ -227,12 +205,6 @@ def _validated_card(
     if history_basis is not None and nonspace_len(history_basis) > MAX_HISTORY_BASIS_NONSPACE_CHARS:
         history_basis, source_ids = None, ()
 
-    if _contains_unselected_character(
-        "\n".join(filter(None, (body, note))),
-        known_characters,
-        selected_character_ids,
-    ):
-        raise InspirationValidationError("unselected_character")
     return InspirationCard(
         title=direction_title,
         body=body,
@@ -305,27 +277,6 @@ def _optional_text(value: Any) -> str | None:
     if not isinstance(value, str):
         raise InspirationValidationError("optional_text")
     return value.strip() or None
-
-
-def _contains_unselected_character(
-    text: str,
-    known_characters: Sequence[Any],
-    selected_character_ids: set[str],
-) -> bool:
-    matched, ambiguous = scan_known_character_names(text, known_characters)
-    if any(character.id not in selected_character_ids for character in matched):
-        return True
-    if ambiguous:
-        by_name: dict[str, list[Any]] = {}
-        for character in known_characters:
-            name = normalize_text(character.name).strip()
-            if name:
-                by_name.setdefault(name, []).append(character)
-        return any(
-            any(character.id not in selected_character_ids for character in by_name.get(name, []))
-            for name in ambiguous
-        )
-    return False
 
 
 def _idea_identity(body: str) -> str:

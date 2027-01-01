@@ -10,14 +10,12 @@ from app.models import (
     Book,
     AgentPersona,
     Chapter,
-    ChapterArchiveRevision,
     ChapterDraftCandidate,
     Character,
     JobRun,
     LLMCallAudit,
 )
-from app.services.archive_v2 import ARCHIVE_CONTRACT_VERSION, archive_input_fingerprint
-from app.services.personas import DEFAULT_PERSONAS, LEGACY_INSPIRATION_PERSONAS, seed_defaults
+from app.services.personas import DEFAULT_PERSONAS, LEGACY_INSPIRATION_PERSONAS, get_persona, seed_defaults
 
 
 def _valid_cards() -> list[dict[str, Any]]:
@@ -107,7 +105,6 @@ def _table_counts() -> dict[str, int]:
             "characters": int(db.scalar(select(func.count()).select_from(Character)) or 0),
             "jobs": int(db.scalar(select(func.count()).select_from(JobRun)) or 0),
             "candidates": int(db.scalar(select(func.count()).select_from(ChapterDraftCandidate)) or 0),
-            "revisions": int(db.scalar(select(func.count()).select_from(ChapterArchiveRevision)) or 0),
         }
 
 
@@ -198,61 +195,38 @@ def test_unsaved_snapshot_and_requested_character_selection_are_authoritative(cl
     assert "从不说谎" not in user
 
 
-def test_inspiration_uses_one_valid_history_source_per_chapter_and_never_prose(client, auth_headers) -> None:
-    book, _ = _create_book_and_chapter(client, auth_headers, title="第一章", bible="旧章")
+def test_inspiration_only_uses_earlier_finalized_excerpts_in_the_same_book(client, auth_headers) -> None:
+    book, first = _create_book_and_chapter(client, auth_headers, title="第一章")
     with db_module.SessionLocal() as db:
-        first = db.scalar(select(Chapter).where(Chapter.book_id == book["id"], Chapter.index == 1))
-        assert first is not None
-        first.status = "finalized"
-        first.legacy_archive_eligible = True
-        first.long_summary = "LEGACY-FIRST-SUMMARY"
-        first.draft_text = "RAW-FIRST-PROSE-MUST-NOT-APPEAR"
-        second = Chapter(
-            book_id=book["id"],
-            index=2,
-            title="第二章",
-            user_prompt="旧章二",
-            status="finalized",
-            long_summary="LEGACY-SECOND-MUST-NOT-APPEAR",
-            draft_text="RAW-SECOND-PROSE-MUST-NOT-APPEAR",
-            archive_status="complete",
-        )
-        db.add(second)
+        stored = db.get(Chapter, first["id"])
+        stored.status = "finalized"
+        stored.draft_text = "FIRST-OPENING-OUTSIDE-EXCERPT" + "前" * 3300 + "FIRST-FINALIZED-ENDING"
+        foreign = Book(title="另一本书")
+        db.add(foreign)
         db.flush()
-        revision = ChapterArchiveRevision(
-            chapter_id=second.id,
-            revision=1,
-            provenance="live",
-            input_fingerprint=archive_input_fingerprint(second, contract_version=ARCHIVE_CONTRACT_VERSION),
-            contract_version=ARCHIVE_CONTRACT_VERSION,
-            status="complete",
-            is_active=True,
-            summary="ACTIVE-V2-SECOND-SUMMARY",
-        )
-        db.add(revision)
-        db.flush()
-        second.active_archive_revision_id = revision.id
-        current = Chapter(book_id=book["id"], index=3, title="第三章", user_prompt="")
-        db.add(current)
+        current = Chapter(book_id=book["id"], index=4, title="第四章", draft_text="CURRENT-PROSE")
+        db.add_all([
+            Chapter(book_id=book["id"], index=2, status="draft_ready", draft_text="EARLIER-DRAFT"),
+            Chapter(book_id=book["id"], index=3, status="finalized", draft_text="SECOND-FINALIZED-ENDING"),
+            current,
+            Chapter(book_id=book["id"], index=5, status="finalized", draft_text="LATER-FINALIZED"),
+            Chapter(book_id=foreign.id, index=1, status="finalized", draft_text="FOREIGN-FINALIZED"),
+        ])
         db.commit()
         current_id = current.id
 
     llm = RecordingInspirationLLM()
     client.app.dependency_overrides[get_inspiration_creator_client] = lambda: llm
-    response = client.post(
-        f"/api/v1/chapters/{current_id}/inspirations",
-        headers=auth_headers,
-        json={"title": "", "bible": "", "selected_character_ids": []},
-    )
+    response = client.post(f"/api/v1/chapters/{current_id}/inspirations", headers=auth_headers, json={})
 
     assert response.status_code == 200
     user = llm.users[0]
-    assert "LEGACY-FIRST-SUMMARY" in user
-    assert "ACTIVE-V2-SECOND-SUMMARY" in user
-    assert "LEGACY-SECOND-MUST-NOT-APPEAR" not in user
-    assert "RAW-FIRST-PROSE-MUST-NOT-APPEAR" not in user
-    assert "RAW-SECOND-PROSE-MUST-NOT-APPEAR" not in user
     assert "承接模式" in user
+    assert "FIRST-FINALIZED-ENDING" in user
+    assert "SECOND-FINALIZED-ENDING" in user
+    assert user.index("FIRST-FINALIZED-ENDING") < user.index("SECOND-FINALIZED-ENDING")
+    for excluded in ("FIRST-OPENING-OUTSIDE-EXCERPT", "EARLIER-DRAFT", "CURRENT-PROSE", "LATER-FINALIZED", "FOREIGN-FINALIZED"):
+        assert excluded not in user
 
 
 def test_single_history_chapter_uses_free_ideation_and_discards_history_metadata(client, auth_headers) -> None:
@@ -261,8 +235,7 @@ def test_single_history_chapter_uses_free_ideation_and_discards_history_metadata
         stored = db.get(Chapter, first["id"])
         assert stored is not None
         stored.status = "finalized"
-        stored.legacy_archive_eligible = True
-        stored.long_summary = "海墙在第一章出现裂缝。"
+        stored.draft_text = "海墙在第一章出现裂缝。"
         current = Chapter(book_id=book["id"], index=2, title="第二章", user_prompt="")
         db.add(current)
         db.commit()
@@ -271,7 +244,7 @@ def test_single_history_chapter_uses_free_ideation_and_discards_history_metadata
     cards[0] = {
         **cards[0],
         "history_basis": "海墙既有裂缝。",
-        "source_ids": [f"chapter:{first['id']}:summary"],
+        "source_ids": [f"direct:{first['id']}"],
     }
     llm = RecordingInspirationLLM([{"cards": cards}])
     client.app.dependency_overrides[get_inspiration_creator_client] = lambda: llm
@@ -296,16 +269,14 @@ def test_history_source_is_mapped_to_public_chapter_index(client, auth_headers) 
         stored = db.get(Chapter, first["id"])
         assert stored is not None
         stored.status = "finalized"
-        stored.legacy_archive_eligible = True
-        stored.long_summary = "海墙在第一章出现裂缝。"
+        stored.draft_text = "海墙在第一章出现裂缝。"
         second = Chapter(
             book_id=book["id"],
             index=2,
             title="第二章",
             user_prompt="",
             status="finalized",
-            legacy_archive_eligible=True,
-            long_summary="第二章确认潮水正在退去。",
+            draft_text="第二章确认潮水正在退去。",
         )
         db.add(second)
         current = Chapter(book_id=book["id"], index=3, title="第三章", user_prompt="")
@@ -316,7 +287,7 @@ def test_history_source_is_mapped_to_public_chapter_index(client, auth_headers) 
     cards[0] = {
         **cards[0],
         "history_basis": "海墙既有裂缝。",
-        "source_ids": [f"chapter:{first['id']}:summary"],
+        "source_ids": [f"direct:{first['id']}"],
     }
     llm = RecordingInspirationLLM([{"cards": cards}])
     client.app.dependency_overrides[get_inspiration_creator_client] = lambda: llm
@@ -441,37 +412,26 @@ def test_invalid_first_batch_is_repaired_once(client, auth_headers) -> None:
         assert audits[1].error_code is None
 
 
-def test_unselected_known_character_is_rejected_without_text_leak(client, auth_headers) -> None:
+def test_unselected_character_reference_does_not_invalidate_card(client, auth_headers) -> None:
     book, chapter = _create_book_and_chapter(client, auth_headers)
     client.post(
-        f"/api/v1/books/{book['id']}/characters",
-        headers=auth_headers,
-        json={"name": "赵六"},
+        f"/api/v1/books/{book['id']}/characters", headers=auth_headers, json={"name": "赵六"},
     ).raise_for_status()
-    bad = _valid_cards()
-    bad[0] = {**bad[0], "body": "赵六突然出现并交出关键证据。" + "潮" * 200}
-    llm = RecordingInspirationLLM([{"cards": bad}, {"cards": bad}])
+    cards = _valid_cards()
+    cards[0] = {**cards[0], "body": "赵六在候船室等待潮水。" + cards[0]["body"]}
+    llm = RecordingInspirationLLM([{"cards": cards}])
     client.app.dependency_overrides[get_inspiration_creator_client] = lambda: llm
     before = _table_counts()
 
     response = client.post(
-        f"/api/v1/chapters/{chapter['id']}/inspirations",
-        headers=auth_headers,
-        json={"title": "", "bible": "", "selected_character_ids": []},
+        f"/api/v1/chapters/{chapter['id']}/inspirations", headers=auth_headers, json={},
     )
 
-    assert response.status_code == 502
-    detail = response.json()["detail"]
-    assert detail == {
-        "code": "inspiration_unselected_character",
-        "message": "这批灵感提到了本章未选择的已有角色，已按人物白名单拒绝",
-        "details": {"agent_role": "inspiration_creator"},
-    }
-    assert "赵六" not in str(detail)
-    with db_module.SessionLocal() as db:
-        audits = list(db.scalars(select(LLMCallAudit).order_by(LLMCallAudit.created_at)).all())
-        assert len(audits) == 2
-        assert {audit.error_code for audit in audits} == {"inspiration_unselected_character"}
+    assert response.status_code == 200
+    assert response.json()["cards"][0]["body"].startswith("赵六")
+    assert len(llm.users) == 1
+    assert "白名单" not in llm.systems[0]
+    assert "赵六" not in llm.users[0]
     assert _table_counts() == before
 
 
@@ -586,9 +546,11 @@ def test_shipped_and_custom_idea_personas_are_preserved(client) -> None:
             seed_defaults(db)
             db.refresh(persona)
             assert persona.system_prompt == legacy_prompt
+            assert get_persona(db, "inspiration_creator") == DEFAULT_PERSONAS["inspiration_creator"]
 
         persona.system_prompt = "用户自定义的灵感人格"
         db.commit()
         seed_defaults(db)
         db.refresh(persona)
         assert persona.system_prompt == "用户自定义的灵感人格"
+        assert get_persona(db, "inspiration_creator") == "用户自定义的灵感人格"

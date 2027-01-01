@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import httpx
 import pytest
@@ -201,3 +203,260 @@ def test_checker_stock_persona_and_author_overrides(client, auth_headers):
         assert db.get(AgentPersona, "checker").system_prompt == old
         assert get_persona(db, "checker") == new
         assert get_persona(db, "checker", book_id=book["id"]) == custom
+
+
+def test_global_combined_settings_checks_both_revisions_before_updating(client, auth_headers):
+    root = "/api/v1"
+    persona_path = f"{root}/agent-personas/writer"
+    binding_path = f"{root}/agent-model-bindings/writer"
+    settings_path = f"{root}/agent-settings/writer"
+    model_id = profile(client, auth_headers, "glm-5.2")
+    persona = client.get(persona_path, headers=auth_headers).raise_for_status().json()
+    binding = client.get(binding_path, headers=auth_headers).raise_for_status().json()
+    updates = {
+        "persona_revision": persona["content_revision"],
+        "binding_revision": binding["content_revision"],
+        "editable_persona": "新作者人格",
+        "binding": {"llm_profile_id": model_id, "thinking_enabled": True, "reasoning_effort": "max"},
+    }
+
+    invalid = client.put(settings_path, headers=auth_headers, json={
+        **updates, "binding": {**updates["binding"], "reasoning_effort": "low"},
+    })
+    assert invalid.status_code == 422
+    assert client.get(persona_path, headers=auth_headers).json() == persona
+    assert client.get(binding_path, headers=auth_headers).json() == binding
+
+    legacy_edit = client.patch(binding_path, headers=auth_headers, json={
+        "llm_profile_id": model_id, "thinking_enabled": False,
+    }).raise_for_status().json()
+    mismatch = client.put(settings_path, headers=auth_headers, json=updates)
+    assert mismatch.status_code == 409
+    assert mismatch.json()["detail"]["details"]["resource_type"] == "agent_model_binding"
+    assert client.get(persona_path, headers=auth_headers).json() == persona
+    assert client.get(binding_path, headers=auth_headers).json() == legacy_edit
+
+    saved = client.put(settings_path, headers=auth_headers, json={
+        **updates, "binding_revision": legacy_edit["content_revision"],
+    }).raise_for_status().json()
+    assert saved["persona"] == client.get(persona_path, headers=auth_headers).json()
+    assert saved["binding"] == client.get(binding_path, headers=auth_headers).json()
+    assert saved["persona"]["editable_persona"] == updates["editable_persona"]
+    assert saved["binding"]["effective_reasoning_effort"] == "max"
+    assert client.put(settings_path, headers=auth_headers, json={
+        **updates, "binding_revision": saved["binding"]["content_revision"],
+        "binding": {"llm_profile_id": None},
+    }).status_code == 409
+    assert client.get(binding_path, headers=auth_headers).json() == saved["binding"]
+
+    for omitted in updates:
+        assert client.put(settings_path, headers=auth_headers, json={
+            key: value for key, value in updates.items() if key != omitted
+        }).status_code == 422
+
+
+def test_book_combined_settings_preserves_independent_inheritance_and_tombstones(client, auth_headers):
+    root = "/api/v1"
+    book = client.post(f"{root}/books", headers=auth_headers, json={"title": "合成书"}).raise_for_status().json()
+    book_root = f"{root}/books/{book['id']}"
+    settings_path = f"{book_root}/agent-settings/writer"
+    persona_path = f"{book_root}/agent-personas/writer"
+    binding_path = f"{book_root}/agent-model-bindings/writer"
+    model_id = profile(client, auth_headers, "glm-5")
+    initial = {
+        "persona_revision": 0, "binding_revision": 0, "editable_persona": "单书合成人格", "binding": None,
+    }
+    assert client.get(persona_path, headers=auth_headers).json()["content_revision"] is None
+    assert client.get(binding_path, headers=auth_headers).json()["content_revision"] is None
+
+    persona_only = client.put(settings_path, headers=auth_headers, json=initial).raise_for_status().json()
+    assert persona_only["persona"]["source"] == "book"
+    assert persona_only["binding"]["book_binding"] is None
+    assert persona_only["binding"]["content_revision"] == 0
+    first_revision = persona_only["persona"]["content_revision"]
+
+    binding_only = client.put(settings_path, headers=auth_headers, json={
+        **initial, "persona_revision": first_revision, "editable_persona": None,
+        "binding": {"llm_profile_id": model_id, "thinking_enabled": False},
+    }).raise_for_status().json()
+    inherited_revision = binding_only["persona"]["content_revision"]
+    binding_revision = binding_only["binding"]["content_revision"]
+    assert inherited_revision > first_revision
+    assert binding_only["persona"]["source"] == "global"
+    assert binding_only["binding"]["source"] == "book"
+
+    invalid = client.put(settings_path, headers=auth_headers, json={
+        **initial, "persona_revision": inherited_revision, "binding_revision": binding_revision,
+        "binding": {"llm_profile_id": None},
+    })
+    assert invalid.status_code == 422
+    assert client.get(persona_path, headers=auth_headers).json() == binding_only["persona"]
+    assert client.get(binding_path, headers=auth_headers).json() == binding_only["binding"]
+    for stale_revision in (0, first_revision):
+        conflict = client.put(settings_path, headers=auth_headers, json={
+            **initial, "persona_revision": stale_revision, "binding_revision": binding_revision,
+        })
+        assert conflict.status_code == 409
+        assert client.get(binding_path, headers=auth_headers).json() == binding_only["binding"]
+
+    client.delete(binding_path, headers=auth_headers).raise_for_status()
+    deleted_binding_revision = client.get(binding_path, headers=auth_headers).json()["content_revision"]
+    assert deleted_binding_revision > binding_revision
+    both_inherited = client.put(settings_path, headers=auth_headers, json={
+        **initial, "persona_revision": inherited_revision,
+        "binding_revision": deleted_binding_revision, "editable_persona": None,
+    }).raise_for_status().json()
+    assert both_inherited["persona"]["book_persona"] is None
+    assert both_inherited["binding"]["book_binding"] is None
+
+
+def test_simultaneous_book_combined_creates_commit_only_the_winning_pair(client, auth_headers):
+    root = "/api/v1"
+    book = client.post(f"{root}/books", headers=auth_headers, json={"title": "合成书"}).raise_for_status().json()
+    book_path = f"{root}/books/{book['id']}"
+    first_model = profile(client, auth_headers, "glm-5")
+    second_model = profile(client, auth_headers, "glm-5.2")
+    submitted = {"合成人格甲": first_model, "合成人格乙": second_model}
+    start = Barrier(2)
+
+    def submit(persona, model_id):
+        start.wait(timeout=5)
+        return client.put(f"{book_path}/agent-settings/writer", headers=auth_headers, json={
+            "persona_revision": 0, "binding_revision": 0, "editable_persona": persona,
+            "binding": {"llm_profile_id": model_id},
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit, persona, model_id) for persona, model_id in submitted.items()]
+        assert sorted(future.result(timeout=10).status_code for future in futures) == [200, 409]
+    persona = client.get(f"{book_path}/agent-personas/writer", headers=auth_headers).raise_for_status().json()
+    binding = client.get(f"{book_path}/agent-model-bindings/writer", headers=auth_headers).raise_for_status().json()
+    assert binding["book_binding"]["llm_profile_id"] == submitted[persona["book_persona"]]
+
+
+def test_book_reader_can_follow_effective_writer_independently_of_global_reader(client, auth_headers):
+    root = "/api/v1"
+    book = client.post(f"{root}/books", headers=auth_headers, json={"title": "合成小说"}).raise_for_status().json()
+    book_root = f"{root}/books/{book['id']}"
+    chapter = client.post(f"{book_root}/chapters", headers=auth_headers, json={"title": "合成章节"}).raise_for_status().json()
+    path = f"{book_root}/agent-settings/reader"
+    selection = {
+        "persona_revision": 0, "binding_revision": 0, "editable_persona": None,
+        "binding": {"llm_profile_id": None, "thinking_enabled": True},
+    }
+    follow = client.put(path, headers=auth_headers, json=selection).raise_for_status().json()
+    assert follow["binding"]["source"] == "book"
+    assert follow["binding"]["book_binding"]["llm_profile_id"] is None
+    assert follow["binding"]["effective_binding"]["llm_profile_id"] is None
+
+    global_id = profile(client, auth_headers, "gemini-3.5-flash")
+    writer_id = profile(client, auth_headers, "glm-5.2")
+    client.patch(f"{root}/agent-model-bindings/reader", headers=auth_headers, json={
+        "llm_profile_id": global_id,
+    }).raise_for_status()
+    client.put(f"{book_root}/agent-model-bindings/writer", headers=auth_headers, json={
+        "llm_profile_id": writer_id, "thinking_enabled": False,
+    }).raise_for_status()
+    explicit_follow = client.get(f"{book_root}/agent-model-bindings/reader", headers=auth_headers).raise_for_status().json()
+    assert explicit_follow["source"] == "book"
+    assert explicit_follow["effective_binding"]["llm_profile_id"] == writer_id
+    assert explicit_follow["effective_binding"]["effective_thinking_enabled"] is True
+    assert explicit_follow["effective_binding"]["effective_reasoning_effort"] == "max"
+
+    with db_module.SessionLocal() as db:
+        assert get_reader_client(chapter["id"], db).model_name == "glm-5.2"
+    inherited = client.put(path, headers=auth_headers, json={
+        **selection, "binding_revision": explicit_follow["content_revision"], "binding": None,
+    }).raise_for_status().json()
+    assert inherited["binding"]["source"] == "global"
+    assert inherited["binding"]["effective_binding"]["llm_profile_id"] == global_id
+
+    explicit_profile = client.put(path, headers=auth_headers, json={
+        **selection, "binding_revision": inherited["binding"]["content_revision"],
+        "binding": {"llm_profile_id": writer_id},
+    }).raise_for_status().json()
+    client.delete(f"{root}/llm_profiles/{writer_id}", headers=auth_headers).raise_for_status()
+    after_delete = client.get(f"{book_root}/agent-model-bindings/reader", headers=auth_headers).raise_for_status().json()
+    assert after_delete["source"] == "global"
+    assert after_delete["book_binding"] is None
+    assert after_delete["content_revision"] > explicit_profile["binding"]["content_revision"]
+    assert after_delete["effective_binding"]["llm_profile_id"] == global_id
+
+
+def test_only_four_roles_are_available_in_combined_and_compatible_settings(client, auth_headers):
+    active = {"reader", "writer", "checker", "inspiration_creator"}
+    for resource in ("agent-personas", "agent-model-bindings"):
+        payload = client.get(f"/api/v1/{resource}", headers=auth_headers).raise_for_status().json()
+        assert {row["agent_role"] for row in payload} == active
+    for role in ("extractor", "memory_selector"):
+        assert client.put(f"/api/v1/agent-settings/{role}", headers=auth_headers, json={
+            "persona_revision": 0, "binding_revision": 0,
+            "editable_persona": "合成人格", "binding": {"llm_profile_id": None},
+        }).status_code == 404
+
+
+def _build81_book_override_headers(headers, revision):
+    # Build81 sends zero only when its decoded contentRevision is nil.
+    if revision is None or revision > 0:
+        return {**headers, "If-Match": f'"{revision or 0}"'}
+    return headers
+
+
+@pytest.fixture(params=[("agent-personas", "writer"), ("agent-model-bindings", "checker")])
+def book_override(client, auth_headers, request):
+    resource, role = request.param
+    book = client.post("/api/v1/books", headers=auth_headers, json={"title": "合成作品"}).raise_for_status().json()
+    collection = f"/api/v1/books/{book['id']}/{resource}"
+    if resource == "agent-personas":
+        first, second = ({"editable_persona": text} for text in ("甲的人格", "乙的人格"))
+    else:
+        first, second = (
+            {"llm_profile_id": profile(client, auth_headers, name), "thinking_enabled": False}
+            for name in ("glm-5", "glm-5.2")
+        )
+
+    def read_from_list():
+        rows = client.get(collection, headers=auth_headers).raise_for_status().json()
+        return next(row for row in rows if row["agent_role"] == role)
+
+    return f"{collection}/{role}", read_from_list, first, second
+
+
+def test_build81_book_override_concurrent_first_create_conflicts(client, auth_headers, book_override):
+    path, read_from_list, first, second = book_override
+    first_baseline = read_from_list()
+    second_baseline = client.get(path, headers=auth_headers).raise_for_status().json()
+    first_headers = _build81_book_override_headers(auth_headers, first_baseline["content_revision"])
+    second_headers = _build81_book_override_headers(auth_headers, second_baseline["content_revision"])
+    winner = client.put(path, headers=first_headers, json=first).raise_for_status().json()
+    stale = client.put(path, headers=second_headers, json=second)
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["details"]["submitted_revision"] == 0
+    assert first_baseline["content_revision"] is None
+    assert second_baseline["content_revision"] is None
+    assert read_from_list() == winner
+
+
+def test_build81_book_override_recreates_at_exact_deleted_revision(client, auth_headers, book_override):
+    path, read_from_list, first, second = book_override
+    create_headers = _build81_book_override_headers(auth_headers, None)
+    initial = client.put(path, headers=create_headers, json=first).raise_for_status().json()
+    initial_revision = initial["content_revision"]
+    initial_headers = _build81_book_override_headers(auth_headers, initial_revision)
+    assert client.delete(path, headers=initial_headers).status_code == 204
+    deleted = read_from_list()
+    deleted_revision = deleted["content_revision"]
+    assert deleted == client.get(path, headers=auth_headers).raise_for_status().json()
+    assert deleted_revision > initial_revision
+
+    for stale_headers in (create_headers, initial_headers):
+        stale = client.put(path, headers=stale_headers, json=first)
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["details"]["current_revision"] == deleted_revision
+        assert read_from_list() == deleted
+
+    latest_headers = _build81_book_override_headers(auth_headers, deleted_revision)
+    restored = client.put(path, headers=latest_headers, json=second).raise_for_status().json()
+    assert restored["content_revision"] > deleted_revision
+    assert client.put(path, headers=latest_headers, json=first).status_code == 409
+    assert read_from_list() == restored

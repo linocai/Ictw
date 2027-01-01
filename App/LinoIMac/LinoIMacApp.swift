@@ -62,6 +62,7 @@ struct LinoIMacApp: App {
                     await bookshelfStore.load()
                 }
         }
+        .defaultSize(width: 1160, height: 708)
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .commands {

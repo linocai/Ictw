@@ -17,8 +17,18 @@ struct CheckedDraftSnapshot: Codable, Hashable, Sendable {
         chapterID = chapter.id
         draftText = chapter.draftText
         inputFingerprint = Self.fingerprint(for: chapter)
-        self.checkerResult = checkerResult
+        self.checkerResult = checkerResult.removingRetiredProjectionSources()
         savedAt = Date()
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decode(Int.self, forKey: .version)
+        chapterID = try container.decode(String.self, forKey: .chapterID)
+        draftText = try container.decode(String.self, forKey: .draftText)
+        inputFingerprint = try container.decode(String.self, forKey: .inputFingerprint)
+        checkerResult = try container.decode(CheckerResult.self, forKey: .checkerResult).removingRetiredProjectionSources()
+        savedAt = try container.decode(Date.self, forKey: .savedAt)
     }
 
     func applies(to chapter: Chapter) -> Bool {
@@ -87,11 +97,12 @@ struct LocalChapterDraft: Codable {
     var authorNote: String
     var draftText: String
     var characterLinks: [ChapterLink]
-    var exemptedCharacterNames: [String]
     var dirty: Bool
     /// Server-issued baseline for this edit. Device time is deliberately not
     /// used for cross-device ordering: clocks cannot prove which content won.
     var baseRevision: Int?
+    /// The author-editable fields as last read at baseRevision.
+    var baseSnapshot: Data?
     var updatedAt: Date
 
     var shouldRestore: Bool {
@@ -120,7 +131,6 @@ struct LocalChapterDraft: Codable {
         self.authorNote = chapter.authorNote
         self.draftText = chapter.draftText
         self.characterLinks = chapter.characterLinks
-        self.exemptedCharacterNames = chapter.exemptedCharacterNames
         self.dirty = dirty
         baseRevision = chapter.contentRevision > 0 ? chapter.contentRevision : nil
         self.updatedAt = Date()
@@ -134,14 +144,13 @@ struct LocalChapterDraft: Codable {
         copy.authorNote = authorNote
         copy.draftText = draftText
         copy.characterLinks = characterLinks
-        copy.exemptedCharacterNames = exemptedCharacterNames
         return copy
     }
 
     enum CodingKeys: String, CodingKey {
-        case version, chapterId, bookID, bookTitle, chapterIndex, title, userPrompt, targetWordCount, authorNote, draftText, characterLinks, exemptedCharacterNames
+        case version, chapterId, bookID, bookTitle, chapterIndex, title, userPrompt, targetWordCount, authorNote, draftText, characterLinks
         case legacyChapterStyle = "chapterStyle"
-        case dirty, baseRevision, updatedAt, cleanBaselineAt
+        case dirty, baseRevision, baseSnapshot, updatedAt, cleanBaselineAt
     }
 
     init(from decoder: Decoder) throws {
@@ -159,9 +168,9 @@ struct LocalChapterDraft: Codable {
             ?? ""
         draftText = try container.decode(String.self, forKey: .draftText)
         characterLinks = try container.decodeIfPresent([ChapterLink].self, forKey: .characterLinks) ?? []
-        exemptedCharacterNames = try container.decodeIfPresent([String].self, forKey: .exemptedCharacterNames) ?? []
         dirty = try container.decode(Bool.self, forKey: .dirty)
         baseRevision = try container.decodeIfPresent(Int.self, forKey: .baseRevision)
+        baseSnapshot = try container.decodeIfPresent(Data.self, forKey: .baseSnapshot)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }
 
@@ -178,9 +187,9 @@ struct LocalChapterDraft: Codable {
         try container.encode(authorNote, forKey: .authorNote)
         try container.encode(draftText, forKey: .draftText)
         try container.encode(characterLinks, forKey: .characterLinks)
-        try container.encode(exemptedCharacterNames, forKey: .exemptedCharacterNames)
         try container.encode(dirty, forKey: .dirty)
         try container.encodeIfPresent(baseRevision, forKey: .baseRevision)
+        try container.encodeIfPresent(baseSnapshot, forKey: .baseSnapshot)
         try container.encode(updatedAt, forKey: .updatedAt)
     }
 }
@@ -191,6 +200,13 @@ struct LocalDraftFileSnapshot: Sendable {
     let chapterID: String
     let fileIdentity: String
     let data: Data
+}
+
+struct LocalDraftLocation: Decodable {
+    let chapterId: String
+    let bookID: String?
+    let chapterIndex: Int?
+    let dirty: Bool
 }
 
 struct RetainedDraftError: LocalizedError {
@@ -213,6 +229,33 @@ final class ChapterDraftCache {
             self.directory = base.appendingPathComponent("LinoI/ChapterDrafts", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        migrateCheckedSnapshots()
+    }
+
+    private func migrateCheckedSnapshots() {
+        RetiredCacheProjectionMigration.runOnce(in: directory, marker: ".v31-checked-projections-cleaned") {
+            try RetiredCacheProjectionMigration.rewriteJSON(in: directory, fileSuffix: ".checked-v1.json") { file, data in
+                guard let snapshot = try? decoder.decode(CheckedDraftSnapshot.self, from: data), snapshot.version == 1,
+                      !snapshot.chapterID.isEmpty, file.lastPathComponent == checkedSnapshotURL(snapshot.chapterID).lastPathComponent,
+                      var record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      var result = record["checkerResult"] as? [String: Any] else { return nil }
+                var changed = result.removeValue(forKey: "context_limitations") != nil
+                if var issues = result["issues"] as? [[String: Any]] {
+                    for index in issues.indices {
+                        guard let kind = issues[index]["source_kind"] as? String,
+                              CheckerIssue.retiredProjectionSources.contains(kind) else { continue }
+                        for key in ["source_kind", "source_id", "source_evidence"] {
+                            issues[index].removeValue(forKey: key)
+                        }
+                        changed = true
+                    }
+                    result["issues"] = issues
+                }
+                guard changed else { return nil }
+                record["checkerResult"] = result
+                return record
+            }
+        }
     }
 
     func load(chapterId: String) -> LocalChapterDraft? {
@@ -228,6 +271,18 @@ final class ChapterDraftCache {
         return try urls.filter { $0.pathExtension == "json" && !$0.lastPathComponent.contains(".checked-v") }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
             .map { try decoder.decode(LocalChapterDraft.self, from: Data(contentsOf: $0)) }
+    }
+
+    func unlistedDirtyDrafts(excluding chapterIDs: Set<String>) -> [LocalDraftLocation] {
+        let excluded = Set(chapterIDs.map { fileURL($0).lastPathComponent })
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return [] }
+        return urls.compactMap { url in
+            guard url.pathExtension == "json", !excluded.contains(url.lastPathComponent),
+                  !url.lastPathComponent.contains(".checked-v"), let data = try? Data(contentsOf: url),
+                  let draft = try? decoder.decode(LocalDraftLocation.self, from: data), draft.dirty,
+                  fileURL(draft.chapterId).lastPathComponent == url.lastPathComponent else { return nil }
+            return draft
+        }
     }
 
     /// Only confirmed-deleted IDs are candidates. An unrelated malformed
@@ -274,11 +329,11 @@ final class ChapterDraftCache {
     /// Retains author input and its save time while freezing available source
     /// labels before the original server chapter disappears.
     @discardableResult
-    func retainSource(chapterID: String, bookID: String, bookTitle: String?, chapterIndex: Int) -> Bool {
+    func retainSource(chapterID: String, bookID: String, bookTitle: String?, chapterIndex: Int?) -> Bool {
         guard var draft = load(chapterId: chapterID), draft.dirty else { return false }
         draft.bookID = bookID
         draft.bookTitle = bookTitle ?? draft.bookTitle
-        draft.chapterIndex = chapterIndex
+        draft.chapterIndex = chapterIndex ?? draft.chapterIndex
         return save(draft)
     }
 
@@ -289,9 +344,15 @@ final class ChapterDraftCache {
     }
 
     @discardableResult
-    func saveDirty(_ chapter: Chapter, bookTitle: String? = nil) -> Bool {
-        let draft = LocalChapterDraft(chapter: chapter, dirty: true,
-            bookTitle: bookTitle ?? load(chapterId: chapter.id)?.bookTitle)
+    func saveDirty(_ chapter: Chapter, bookTitle: String? = nil, baseline: Chapter? = nil) -> Bool {
+        let existing = load(chapterId: chapter.id)
+        var draft = LocalChapterDraft(chapter: chapter, dirty: true, bookTitle: bookTitle ?? existing?.bookTitle)
+        if let baseline, baseline.id == chapter.id, baseline.bookId == chapter.bookId,
+           baseline.contentRevision > 0, baseline.contentRevision == draft.baseRevision {
+            draft.baseSnapshot = try? JSONEncoder.lino.encode(ChapterPatchPayload(baseline))
+        } else if existing?.baseRevision == draft.baseRevision {
+            draft.baseSnapshot = existing?.baseSnapshot
+        }
         return save(draft)
     }
 
@@ -304,6 +365,7 @@ final class ChapterDraftCache {
         guard let data = try? Data(contentsOf: checkedSnapshotURL(chapterId)) else { return nil }
         guard let snapshot = try? decoder.decode(CheckedDraftSnapshot.self, from: data),
               snapshot.version == CheckedDraftSnapshot.currentVersion,
+              snapshot.chapterID == chapterId,
               snapshot.checkerResult.hasConcreteVerdict else { return nil }
         return snapshot
     }
@@ -362,5 +424,67 @@ final class ChapterDraftCache {
     private func checkedSnapshotURL(_ chapterId: String) -> URL {
         let safe = chapterId.replacingOccurrences(of: "/", with: "_")
         return directory.appendingPathComponent("\(safe).checked-v\(CheckedDraftSnapshot.currentVersion).json")
+    }
+}
+
+/// Rewrites known cache records in place so unrecognized JSON fields survive the upgrade.
+enum RetiredCacheProjectionMigration {
+    static func runOnce(in directory: URL, marker: String, operation: () throws -> Void) {
+        let markerURL = directory.appendingPathComponent(marker)
+        do {
+            guard try fileType(directory) == .typeDirectory, try fileType(markerURL) == nil else { return }
+            try operation()
+            try Data().write(to: markerURL, options: .atomic)
+        } catch {
+            // A failed read or write leaves the migration pending for the next launch.
+        }
+    }
+
+    static func rewriteJSON(in directory: URL, fileSuffix: String = ".json", transform: (URL, Data) -> Any?) throws {
+        guard try fileType(directory) == .typeDirectory else { return }
+        let files = FileManager.default
+        let records = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        for file in records where file.lastPathComponent.hasSuffix(fileSuffix) {
+            guard try fileType(file) == .typeRegular else { continue }
+            let original = try Data(contentsOf: file)
+            guard let rewritten = transform(file, original) else { continue }
+            let data = try JSONSerialization.data(withJSONObject: rewritten)
+            guard try fileType(file) == .typeRegular, try Data(contentsOf: file) == original else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try data.write(to: file, options: .atomic)
+        }
+    }
+
+    private static func fileType(_ url: URL) throws -> FileAttributeType? {
+        do {
+            return try FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+}
+
+struct ChapterPatchPayload: Encodable, Sendable {
+    var title: String
+    var user_prompt: String
+    var author_note: String
+    var draft_text: String
+    var character_links: [ChapterLink]
+
+    init(_ chapter: Chapter) {
+        title = chapter.title
+        user_prompt = chapter.userPrompt
+        author_note = chapter.authorNote
+        draft_text = chapter.draftText
+        character_links = chapter.characterLinks
+    }
+
+    init(_ draft: LocalChapterDraft) {
+        title = draft.title
+        user_prompt = draft.userPrompt
+        author_note = draft.authorNote
+        draft_text = draft.draftText
+        character_links = draft.characterLinks
     }
 }

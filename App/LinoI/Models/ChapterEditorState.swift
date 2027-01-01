@@ -2,16 +2,13 @@ import Foundation
 
 enum ChapterRecoveryAction: Equatable, Sendable {
     case retryGeneration
-    case retryExtraction
 
     var title: String {
         switch self {
         case .retryGeneration: return "重新生成"
-        case .retryExtraction: return "重新提取"
         }
     }
 }
-
 /// Honest save states: "saved locally" is deliberately different from
 /// "synced to the server". A failed remote save can therefore reassure the
 /// user that the recoverable local copy still exists without claiming the
@@ -139,12 +136,9 @@ struct ChapterEditorPresentationState: Equatable, Sendable {
         case .validating:
             complete(before: .deterministicValidation)
             states[.deterministicValidation] = .active
-        case .checking, .legacyRevising:
+        case .checking:
             complete(before: .bibleChecking)
             states[.bibleChecking] = .active
-        case .extracting:
-            complete(before: .extraction)
-            states[.extraction] = .active
         case .accepting:
             complete(before: .acceptance)
             states[.acceptance] = .active
@@ -177,9 +171,6 @@ struct ChapterEditorPresentationState: Equatable, Sendable {
                 default:
                     states[.bibleChecking] = .pending
                 }
-            case "extracting":
-                complete(before: .extraction)
-                states[.extraction] = .active
             case "writing":
                 complete(before: .drafting)
                 states[.drafting] = .active
@@ -196,15 +187,13 @@ struct ChapterEditorPresentationState: Equatable, Sendable {
                 "bad_url",
                 "bible_empty",
                 "chapter_finalized",
-                "unselected_characters_in_bible",
-                "ambiguous_character_name",
                 "llm_content_blocked",
                 "writer_minimum_failed",
             ]
             if stage == .acceptance || (failureCode.map(requiresUserChange.contains) ?? false) {
                 recoveryAction = nil
             } else {
-                recoveryAction = stage == .extraction ? .retryExtraction : .retryGeneration
+                recoveryAction = .retryGeneration
             }
         } else {
             recoveryAction = nil
@@ -234,35 +223,5 @@ enum ChapterRefreshReconciler {
         hasLocalInputDivergence: Bool
     ) -> Bool {
         startingRevision == currentRevision && !hasLocalInputDivergence
-    }
-}
-
-enum VisibleDraftActionPolicy {
-    static func canAccept(
-        hasDraft: Bool,
-        phase: ChapterWritingPhase,
-        checkerApplies: Bool,
-        checkerPassed: Bool
-    ) -> Bool {
-        guard hasDraft, !phase.isActive else { return false }
-        if phase.isFailed, phase.currentStage == .extraction {
-            return true
-        }
-        return checkerApplies && checkerPassed
-    }
-
-    static func canCheck(hasDraft: Bool, phase: ChapterWritingPhase) -> Bool {
-        hasDraft && !phase.isActive
-    }
-}
-
-enum CheckerOverrideActionPolicy {
-    static func shouldOffer(
-        hasDraft: Bool,
-        phase: ChapterWritingPhase,
-        checkerAllowsAcceptance: Bool
-    ) -> Bool {
-        guard hasDraft, !phase.isActive, !checkerAllowsAcceptance else { return false }
-        return !(phase.isFailed && phase.currentStage == .extraction)
     }
 }

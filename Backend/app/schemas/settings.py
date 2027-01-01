@@ -197,3 +197,43 @@ class ModelCapabilitiesRead(BaseModel):
     thinking_required: bool
     reasoning_effort_levels: list[str]
     temperature_effective_when_thinking: bool
+
+
+class AgentSettingsBindingPut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm_profile_id: str | None
+    thinking_enabled: bool | None = None
+    reasoning_effort: str | None = None
+    temperature: float | None = None
+
+
+class BookAgentSettingsPut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    persona_revision: int = Field(ge=0, strict=True)
+    binding_revision: int = Field(ge=0, strict=True)
+    editable_persona: str | None = Field(max_length=EDITABLE_PERSONA_MAX_LENGTH)
+    binding: AgentSettingsBindingPut | None
+
+    @field_validator("editable_persona")
+    @classmethod
+    def validate_nonblank_persona(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("editable persona must not be blank")
+        return value
+
+
+class AgentSettingsPut(BookAgentSettingsPut):
+    editable_persona: str = Field(max_length=EDITABLE_PERSONA_MAX_LENGTH)
+    binding: AgentSettingsBindingPut
+
+
+class AgentSettingsRead(BaseModel):
+    persona: AgentPersonaRead
+    binding: AgentModelBindingRead
+
+
+class BookAgentSettingsRead(BaseModel):
+    persona: BookAgentPersonaRead
+    binding: BookAgentModelBindingRead

@@ -6,15 +6,15 @@ import pytest
 from sqlalchemy import select
 
 import app.db as database
-from app.llm.factory import get_checker_client, get_extractor_client
-from app.models import Chapter, ChapterArchiveRevision, ChapterDraftCandidate, Character, JobRun
+from app.llm.factory import get_checker_client
+from app.models import Chapter, ChapterDraftCandidate, Character, JobRun
 from app.models.entities import utc_now, uuid_str
 from app.services.checker_v3 import check_visible
 from app.services.checker_validation import CheckerValidationError
 from app.services.context import draft_fingerprint
-from app.services.production_context import _input_fingerprint, freeze_manual_checker_input
+from app.services.production_context import _input_fingerprint, input_proof
 from app.services.reader_context import make_snapshot, prepare_reader_input
-from app.services.write_jobs import WriteJob, write_registry
+from app.services.write_jobs import VISIBLE_DRAFT_PROTOCOL, WriteJob, write_registry
 
 
 class _Checker:
@@ -45,7 +45,7 @@ def _accept(client, headers, chapter, **body):
 
 def _snapshot(db, chapter, background=None):
     key = prepare_reader_input(db, chapter)["key"]
-    return make_snapshot(db, chapter, chapter.draft_text, key=key, background=background)
+    return make_snapshot(chapter, chapter.draft_text, key=key, background=background)
 
 
 def _review(chapter_id, raw, *, background=None):
@@ -59,7 +59,7 @@ def _review(chapter_id, raw, *, background=None):
         candidate = ChapterDraftCandidate(
             chapter_id=chapter_id, attempt=1, is_current=True,
             draft_text=chapter.draft_text, non_whitespace_count=len(chapter.draft_text),
-            checker_result=result, checker_input_snapshot=snapshot,
+            checker_result=result, checker_input_snapshot=input_proof(snapshot),
             checker_input_fingerprint=snapshot["input_fingerprint"], latest_checker_attempt_id=run_id,
             draft_fingerprint=fingerprint, bible_sha256=hashlib.sha256(chapter.user_prompt.encode()).hexdigest(),
         )
@@ -67,7 +67,8 @@ def _review(chapter_id, raw, *, background=None):
         db.flush()
         db.add(JobRun(
             id=run_id, chapter_id=chapter_id, kind="check", phase="done", candidate_id=candidate.id,
-            input_snapshot=snapshot, input_fingerprint=snapshot["input_fingerprint"], checker_result=result,
+            input_snapshot=input_proof(snapshot), input_fingerprint=snapshot["input_fingerprint"], checker_result=result,
+            model_binding_snapshot={"protocol_version": VISIBLE_DRAFT_PROTOCOL},
             chapter_write_generation=chapter.write_generation, finished_at=utc_now(),
         ))
         db.commit()
@@ -130,7 +131,7 @@ def test_v3_checker_only_needs_exact_visible_text_even_with_card_name(client, au
 
 @pytest.mark.parametrize("reviewed", [False, True])
 @pytest.mark.parametrize("duplicate", [False, True])
-def test_v3_unselected_and_duplicate_names_never_block_prose(client, auth_headers, reviewed, duplicate, monkeypatch):
+def test_v3_unselected_and_duplicate_names_never_block_prose(client, auth_headers, reviewed, duplicate):
     chapter = _make_chapter(client, auth_headers, text="夜宵摊的老板娘给夏天添了水。", bible="夏天去吃夜宵。")
     with database.SessionLocal() as db:
         db.add(Character(book_id=chapter["book_id"], name="夏天"))
@@ -138,10 +139,6 @@ def test_v3_unselected_and_duplicate_names_never_block_prose(client, auth_header
             db.add(Character(book_id=chapter["book_id"], name="夏天"))
         db.commit()
 
-    def no_scan(*args, **kwargs):
-        pytest.fail("current drafts must not scan the book directory")
-    monkeypatch.setattr("app.services.production_context._name_hits", no_scan)
-    monkeypatch.setattr("app.services.production_context._all_characters", no_scan)
     if reviewed:
         _review(chapter["id"], {"verdict": "passed", "issues": []})
     accepted = _accept(client, auth_headers, chapter, override_checker=not reviewed, allow_short_draft=True)
@@ -203,48 +200,27 @@ def test_v3_can_recheck_current_prose_after_an_invalid_review(client, auth_heade
     assert len(invalid.requests) == len(valid.requests) == 1
 
 
-def test_v3_accepts_current_advised_draft_without_extractor_or_old_memory(client, auth_headers):
+def test_v3_accepts_current_advised_draft_without_a_model_call(client, auth_headers):
     chapter = _make_chapter(client, auth_headers)
     _review(chapter["id"], {"verdict": "suspect", "issues": [{"kind": "plot", "reason": "本章疑似提前离港。"}]})
 
     def forbidden_model():
-        raise AssertionError("Direct acceptance must not call a model")
+        pytest.fail("Direct acceptance must not call a model")
 
-    client.app.dependency_overrides[get_extractor_client] = forbidden_model
     client.app.dependency_overrides[get_checker_client] = forbidden_model
-    with database.SessionLocal() as db:
-        row = db.get(Chapter, chapter["id"])
-        revision = ChapterArchiveRevision(
-            chapter_id=row.id, revision=1, provenance="live", input_fingerprint="a" * 64,
-            status="complete", is_active=True, summary="合成旧记忆",
-        )
-        db.add(revision)
-        db.flush()
-        row.active_archive_revision_id = revision.id
-        row.legacy_archive_eligible = True
-        archive_id = revision.id
-        db.commit()
-
     denied = _accept(client, auth_headers, chapter, allow_short_draft=True)
     assert denied.json()["detail"]["code"] == "checker_override_required"
     result = _accept(client, auth_headers, chapter, override_checker=True,
                      allow_short_draft=True).raise_for_status().json()
     assert (result["phase"], result["kind"], result["chapter"]["status"]) == ("done", "accept", "finalized")
-    archive = result["chapter"]["archive"]
-    assert (archive["status"], archive["schema"], archive["can_retry"], archive["inactive_preview"]) == ("direct", "none", False, None)
+    assert "archive" not in result["chapter"]
     assert result["chapter"]["draft_text"] == chapter["draft_text"]
     job = client.get(f"/api/v1/chapters/{chapter['id']}/job", headers=auth_headers).raise_for_status().json()
     assert (job["job_id"], job["phase"], job["outcome_current"]) == (result["job_id"], "done", True)
-    for route in ("accept", "archive/retry"):
-        legacy = client.post(f"/api/v1/chapters/{chapter['id']}/{route}", headers=auth_headers)
-        assert legacy.json()["detail"]["code"] == "archive_not_applicable"
     with database.SessionLocal() as db:
         row = db.get(Chapter, chapter["id"])
-        assert row.archive_status == "direct" and row.active_archive_revision_id is None
-        assert not row.legacy_archive_eligible
-        old = db.get(ChapterArchiveRevision, archive_id)
-        assert not old.is_active and old.summary == "合成旧记忆"
-        assert db.scalar(select(JobRun.id).where(JobRun.chapter_id == row.id, JobRun.kind == "extract")) is None
+        assert row.status == "finalized"
+        assert db.scalars(select(JobRun.kind).where(JobRun.chapter_id == row.id).order_by(JobRun.created_at)).all() == ["check", "accept"]
 
 
 def test_v3_live_job_keeps_acceptance_from_racing(client, auth_headers):
@@ -266,9 +242,11 @@ def test_legacy_hidden_candidate_cannot_replace_current_v3_draft(client, auth_he
     private_text = "合成旧候选正文。" * 700
     with database.SessionLocal() as db:
         row = db.get(Chapter, chapter_id)
-        snapshot = freeze_manual_checker_input(db, row, private_text)
-        snapshot["draft"]["source"] = "candidate"
-        snapshot["input_fingerprint"] = _input_fingerprint(snapshot)
+        snapshot = {
+            "protocol_version": "production-input-v3",
+            "draft": {"source": "candidate"},
+            "input_fingerprint": "synthetic-legacy-fingerprint",
+        }
         source = JobRun(
             chapter_id=chapter_id, kind="write", phase="failed", error_code="checker_invalid_response",
             checker_result={"status": "unavailable"}, input_snapshot=snapshot,
@@ -289,7 +267,47 @@ def test_legacy_hidden_candidate_cannot_replace_current_v3_draft(client, auth_he
         db.commit()
     rejected = client.post(f"/api/v1/chapters/{chapter_id}/checker/retry", headers=auth_headers,
                            json={"source_job_id": source_id})
-    assert rejected.json()["detail"]["code"] == "checker_retry_not_available"
+    assert rejected.status_code == 404
     assert private_text not in rejected.text
     current = client.get(f"/api/v1/chapters/{chapter_id}", headers=auth_headers).raise_for_status().json()
     assert current["draft_text"] == chapter["draft_text"]
+
+@pytest.mark.parametrize(("method", "suffix"), [
+    ("GET", "production-readiness"), ("POST", "write"), ("POST", "check"),
+    ("POST", "check/start"), ("POST", "checker/retry"), ("POST", "accept"),
+    ("POST", "archive/retry"),
+])
+def test_retired_chapter_operations_are_unavailable(client, auth_headers, method, suffix):
+    chapter = _make_chapter(client, auth_headers)
+    reply = client.request(method, f"/api/v1/chapters/{chapter['id']}/{suffix}", headers=auth_headers)
+    assert reply.status_code == 404
+
+
+def test_build81_frozen_review_can_still_be_used_after_upgrade(client, auth_headers):
+    chapter = _make_chapter(client, auth_headers, bible="停在渡口。")
+    result = _review(chapter["id"], {"verdict": "passed", "issues": []})
+    with database.SessionLocal() as db:
+        row = db.get(Chapter, chapter["id"])
+        candidate = db.scalars(select(ChapterDraftCandidate)).one()
+        run = db.get(JobRun, result["check_attempt_id"])
+        snapshot = {
+            "protocol_version": VISIBLE_DRAFT_PROTOCOL,
+            "chapter": {"id": row.id, "index": row.index, "title": row.title},
+            "draft": {"sha256": hashlib.sha256(row.draft_text.encode()).hexdigest(), "source": "chapter"},
+            "bible": row.user_prompt,
+            "world": row.book.world_setting,
+            "selected_characters": [],
+            "reference_context": "Build81 合成上下文",
+            "reader_key": prepare_reader_input(db, row)["key"],
+            "reader_background": "",
+            "source_catalog": [],
+        }
+        fingerprint = snapshot["input_fingerprint"] = _input_fingerprint(snapshot)
+        checker_result = {**result, "input_fingerprint": fingerprint}
+        candidate.checker_input_snapshot = run.input_snapshot = snapshot
+        candidate.checker_input_fingerprint = run.input_fingerprint = fingerprint
+        candidate.checker_result = run.checker_result = checker_result
+        db.commit()
+    visible = client.get(f"/api/v1/chapters/{chapter['id']}/job", headers=auth_headers).raise_for_status().json()
+    assert visible["visible_checker_result"]["verdict"] == "passed"
+    assert _accept(client, auth_headers, chapter, allow_short_draft=True).raise_for_status().json()["chapter"]["status"] == "finalized"

@@ -15,9 +15,7 @@ from app.config import get_settings
 from app.db import Base, get_db, make_engine
 from app.llm.factory import (
     get_checker_client,
-    get_extractor_client,
     get_inspiration_creator_client,
-    get_memory_selector_client,
     get_writer_client,
 )
 from app.main import EXPECTED_ALEMBIC_HEAD, create_app
@@ -29,7 +27,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 
 class FakeWriter:
-    def __init__(self, text: str = "短句。" * 20) -> None:
+    last_finish_reason = "stop"
+
+    def __init__(self, text: str = "合成正文。" * 800) -> None:
         self.text = text
 
     def complete_stream(self, *, system: str, user: str, cancel_event: Event | None = None, **kwargs):
@@ -45,19 +45,9 @@ class FakeWriter:
         return {}
 
 
-class FakeSelector:
-    def complete_json(self, **kwargs):
-        if "selected_source_ids" in kwargs.get("schema", {}).get("properties", {}):
-            return {"selected_source_ids": [], "conflict_source_ids": []}
-        return {"briefs": [], "conflicts": [], "previous_ending_start_id": None}
-
-
 class FakeChecker:
     def complete_json(self, **kwargs):
-        # Every real Checker response must classify every program-supplied
-        # name hit. The shared default fixture only writes neutral prose, so
-        # its valid strict-protocol response has no such hits.
-        return {"verdict": "passed", "issues": [], "name_uses": []}
+        return {"verdict": "passed", "issues": []}
 
 
 class FakeInspirationCreator:
@@ -112,66 +102,6 @@ class FakeInspirationCreator:
                 },
             ]
         }
-
-
-class FakeExtractor:
-    def __init__(self, fail: bool = False) -> None:
-        self.fail = fail
-
-    def complete_json(self, *, system: str, user: str, schema: dict, **kwargs):
-        if self.fail:
-            raise RuntimeError("extract failed")
-        if "facts" in schema.get("properties", {}):
-            import re
-
-            participant_schema = schema["properties"]["facts"]["items"]["properties"]["participant_names"]
-            names = participant_schema["items"].get("enum", [])
-            first_span = re.search(r"\[(P\d{4}-S\d{2})\]", user)
-            span_id = first_span.group(1) if first_span else "P0001-S01"
-            name = names[0] if names else ""
-            return {
-                "summary": "本章完成了关键行动。",
-                "facts": [{
-                    "fact_ref": "F1",
-                    "type": "剧情",
-                    "importance": 3,
-                    "text": f"{name}完成关键行动。" if name else "本章完成关键行动。",
-                    "participant_names": [name] if name else [],
-                    "start_id": span_id,
-                    "end_id": span_id,
-                }],
-                "end_state_delta": [],
-                **({"continuity": {key: [] for key in ("completed_fact_refs", "known_fact_refs", "last_landing_fact_refs", "open_fact_refs")}}
-                   if "continuity" in schema["properties"] else {}),
-            }
-        names = schema["properties"]["character_events"]["items"]["properties"]["character_name"]["enum"]
-        name = names[0] if names else ""
-        draft = user.rsplit("# 最终接受正文（原样）\n", 1)[-1]
-        return {
-            "long_summary": "本章完成了关键行动。",
-            "headline": "主角完成关键行动。",
-            "state_changes": [],
-            "unresolved_items": [],
-            "atomic_memories": [],
-            "character_events": ([{
-                "character_name": name,
-                "event_type": "行动",
-                "event_text": f"{name}完成关键行动。",
-                "evidence": draft,
-            }] if name else []),
-            "dynamic_fields_patch": ([{
-                "character_name": name,
-                "evidence": draft,
-                "fields": {"当前行动": "完成关键行动后休整"},
-                "relationships": [],
-            }] if name else []),
-        }
-
-    def complete(self, **kwargs):
-        return ""
-
-    def complete_stream(self, **kwargs):
-        yield ""
 
 
 @pytest.fixture()
@@ -242,9 +172,7 @@ def client() -> Iterator[TestClient]:
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_writer_client] = lambda: FakeWriter()
-    app.dependency_overrides[get_memory_selector_client] = lambda: FakeSelector()
     app.dependency_overrides[get_checker_client] = lambda: FakeChecker()
-    app.dependency_overrides[get_extractor_client] = lambda: FakeExtractor()
     app.dependency_overrides[get_inspiration_creator_client] = lambda: FakeInspirationCreator()
     with TestClient(app) as test_client:
         yield test_client

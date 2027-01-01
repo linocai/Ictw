@@ -1,42 +1,57 @@
 import SwiftUI
 
 struct V2IOSBookshelfView: View {
+    let openSearch: () -> Void
+
     @EnvironmentObject private var session: AppSession
     @EnvironmentObject private var bookshelf: BookshelfStore
     @EnvironmentObject private var workspace: WorkspaceStore
     @EnvironmentObject private var editor: ChapterEditorStore
     @EnvironmentObject private var characters: CharactersStore
     @EnvironmentObject private var inspiration: InspirationCreatorStore
+    @EnvironmentObject private var sync: ClientSyncStore
+    @AppStorage("ictw.ios.recentBook", store: DebugRuntimeConfiguration.defaults) private var recentBookID = ""
+    @AppStorage("ictw.ios.recentChapter", store: DebugRuntimeConfiguration.defaults) private var recentChapterID = ""
+    @AppStorage("ictw.ios.recentChapterTitle", store: DebugRuntimeConfiguration.defaults) private var recentChapterTitle = ""
+    @AppStorage("ictw.ios.recentChapterIndex", store: DebugRuntimeConfiguration.defaults) private var recentChapterIndex = 0
+    @AppStorage("ictw.ios.recentChapterFinalized", store: DebugRuntimeConfiguration.defaults) private var recentChapterFinalized = false
     @State private var showingNewBook = false
     @State private var showingSettings = false
-    @State private var showingSearch = false
     @State private var showingProjectPackage = false
 
     var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                header
-                if bookshelf.isLoading && bookshelf.books.isEmpty {
-                    ProgressView().padding(.vertical, 52)
-                } else if bookshelf.books.isEmpty {
-                    V2IOSFirstStartView(openNewBook: { showingNewBook = true })
-                        .padding(.top, 84)
-                } else {
-                    ForEach(bookshelf.books) { book in
-                        Button {
-                            guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
-                            Task { await bookshelf.open(book) }
-                        } label: {
-                            V2IOSBookShelfRow(book: book, isCurrent: session.currentBook?.id == book.id)
+        VStack(spacing: 0) {
+            topBar
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Text("书架").font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        V2IOSDeskButton("搜索全部书籍", symbol: "magnifyingglass", action: openSearch)
+                    }
+                    if bookshelf.isLoading && bookshelf.books.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 52)
+                    } else if bookshelf.books.isEmpty {
+                        ContentUnavailableView("还没有书籍", systemImage: "books.vertical",
+                                               description: Text("新建书籍后开始创作。"))
+                    } else {
+                        if let recentBook {
+                            Text("最近打开").font(.headline).padding(.top, 8)
+                            featured(recentBook)
                         }
-                        .buttonStyle(.plain)
-                        Divider().overlay(Color.secondary.opacity(0.15))
+                        Text("全部书籍").font(.headline).padding(.top, 10)
+                        ForEach(bookshelf.books) { book in
+                            Button { open(book, resume: false) } label: { bookRow(book) }
+                                .buttonStyle(.plain)
+                        }
                     }
                 }
+                .padding(18)
             }
-            .padding(.horizontal, 20)
+            .refreshable { await bookshelf.load() }
         }
-        .refreshable { await bookshelf.load() }
+        .v2IOSPage()
         .sheet(isPresented: $showingNewBook) {
             V2IOSNewBookSheet()
                 .presentationDetents([.medium, .large])
@@ -46,100 +61,106 @@ struct V2IOSBookshelfView: View {
             V2IOSSettingsView()
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
-        }
-        .sheet(isPresented: $showingSearch) {
-            V2IOSSearchSheet()
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
         .sheet(isPresented: $showingProjectPackage) {
             V2IOSProjectPackageSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
     }
 
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("书架")
-                    .font(V2DeskType.prose(25, weight: .semibold))
-                Text("正文在这里继续生长")
-                    .font(V2DeskType.control(11.5))
-                    .foregroundStyle(Color.secondary)
-            }
+    private var recentBook: Book? { bookshelf.books.first(where: { $0.id == recentBookID }) }
+
+    private var topBar: some View {
+        HStack(spacing: 9) {
+            Text("ICTW").font(.headline.weight(.bold))
             Spacer()
-            Button {
-                showingSearch = true
+            Menu {
+                Button("应用设置", systemImage: "gear") { showingSettings = true }
+                Button("备份与恢复", systemImage: "externaldrive") { showingProjectPackage = true }
             } label: {
-                Image(systemName: "magnifyingglass")
+                Image(systemName: "gearshape").font(.system(size: 20))
                     .frame(width: 44, height: 44)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("搜索全部书籍")
-            Button("设置") { showingSettings = true }
-                .font(V2DeskType.control(12.5, weight: .medium))
-                .frame(minWidth: 44, minHeight: 44)
-                .buttonStyle(.plain)
-            Button("新建一本") { showingNewBook = true }
-                .font(V2DeskType.control(12.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-                .frame(minWidth: 72, minHeight: 44)
-                .buttonStyle(.plain)
+            .accessibilityLabel("设置与备份")
+            V2IOSDeskButton("新建书籍", symbol: "plus", style: .primary,
+                            disabled: !sync.networkActionsAvailable) { showingNewBook = true }
         }
-        .padding(.top, 18)
-        .padding(.bottom, 18)
-        .contextMenu {
-            Button("备份或恢复项目") { showingProjectPackage = true }
-        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 5)
     }
-}
 
-private struct V2IOSBookShelfRow: View {
-    let book: Book
-    let isCurrent: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Rectangle()
-                .fill(isCurrent ? V2DeskPalette.color(.accent, scheme: colorScheme) : .clear)
-                .frame(width: 2, height: 52)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(book.title.v2IOSTrimmed.isEmpty ? "未命名书籍" : book.title)
-                    .font(V2DeskType.prose(17, weight: .medium))
-                    .foregroundStyle(V2DeskPalette.color(.ink, scheme: colorScheme))
-                    .lineLimit(1)
-                Text("\(book.chapterCount) 章")
-                    .font(V2DeskType.control(11))
-                    .foregroundStyle(V2DeskPalette.color(.tertiaryInk, scheme: colorScheme))
+    private func featured(_ book: Book) -> some View {
+        HStack(spacing: 16) {
+            V2IOSBookCover(id: book.id, width: 74)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(displayTitle(book)).font(.title3.weight(.semibold)).lineLimit(2)
+                if recentChapterIndex > 0 {
+                    Text("第 \(recentChapterIndex) 章  \(recentChapterTitle)")
+                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+                V2IOSDeskButton(recentChapterFinalized ? "继续阅读" : "继续创作",
+                                symbol: recentChapterFinalized ? "book" : "square.and.pencil", style: .primary) {
+                    open(book, resume: true)
+                }
             }
-            Spacer(minLength: 8)
-            Text(BookUpdatedAtPresentation.label(book.updatedAt))
-                .font(V2DeskType.control(11))
-                .foregroundStyle(V2DeskPalette.color(.metadataInk, scheme: colorScheme))
-                .lineLimit(1)
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 10)
-        .contentShape(Rectangle())
-        .background(isCurrent ? V2DeskPalette.color(.manuscriptPaper, scheme: colorScheme) : .clear)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V2IOSColors.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 15))
     }
 
-}
-
-private struct V2IOSFirstStartView: View {
-    let openNewBook: () -> Void
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Text("从第一本开始")
-                .font(V2DeskType.prose(27, weight: .semibold))
-            V2IOSPrimaryButton(title: "新建一本", action: openNewBook)
+    private func bookRow(_ book: Book) -> some View {
+        HStack(spacing: 13) {
+            V2IOSBookCover(id: book.id, width: 43)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(displayTitle(book)).font(.body.weight(.semibold)).lineLimit(2)
+                Text("\(book.chapterCount) 章 · \(book.characterCount) 位人物")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
         }
-        .padding(.horizontal, 4)
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(V2IOSColors.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.quaternary, lineWidth: 1) }
+        .contentShape(Rectangle())
+    }
+
+    private func displayTitle(_ book: Book) -> String {
+        book.title.v2IOSTrimmed.isEmpty ? "未命名书籍" : book.title
+    }
+
+    private func open(_ book: Book, resume: Bool) {
+        guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+        let navigationID = workspace.chapterNavigationID
+        session.currentBook = sync.overlayBook(book)
+        let openedContext = session.bookContextID
+        if recentBookID != book.id {
+            recentBookID = book.id
+            recentChapterID = ""
+            recentChapterTitle = ""
+            recentChapterIndex = 0
+            recentChapterFinalized = false
+        }
+        let chapterID = recentChapterID.isEmpty ? V31ReadingStore().lastChapterID(bookID: book.id) : recentChapterID
+        if resume, let chapter = sync.cache.chapters(bookID: book.id).first(where: { $0.id == chapterID }) {
+            workspace.replaceCurrentDestination(with: chapter)
+        }
+        Task {
+            guard session.bookContextID == openedContext else { return }
+            await bookshelf.open(book)
+            guard resume, let chapterID, session.bookContextID == openedContext,
+                  workspace.chapterNavigationID == navigationID, workspace.chapterPath.isEmpty else { return }
+            await workspace.refreshChapters(bookId: book.id)
+            guard !Task.isCancelled, session.bookContextID == openedContext,
+                  workspace.chapterNavigationID == navigationID, workspace.chapterPath.isEmpty else { return }
+            if let chapter = workspace.chapters.first(where: { $0.id == chapterID }) {
+                workspace.replaceCurrentDestination(with: chapter)
+            }
+        }
     }
 }
 
@@ -159,7 +180,7 @@ private struct V2IOSNewBookSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             Capsule().fill(Color.secondary.opacity(0.22)).frame(width: 38, height: 4).frame(maxWidth: .infinity)
             HStack {
-                Text("新建一本").font(V2DeskType.prose(20, weight: .semibold))
+                Text("新建书籍").font(.title3.weight(.semibold))
                 Spacer()
                 Button("取消") { dismiss() }.frame(minHeight: 44).buttonStyle(.plain).disabled(creating)
             }
@@ -199,9 +220,10 @@ private struct V2IOSNewBookSheet: View {
                     // can no longer be overwritten by a follow-up PATCH, and a
                     // failed create keeps the sheet open with the input intact.
                     let created = await bookshelf.createBook(title: submittedTitle, world: submittedWorld)
-                    creating = false
+                    defer { creating = false }
                     guard let created, session.currentBook?.id == created.id else { return }
                     guard BookNavigation.prepare(editor: editor, workspace: workspace, characters: characters, inspiration: inspiration) else { return }
+                    await workspace.createChapter()
                     dismiss()
                 }
             }

@@ -36,6 +36,7 @@ class OpenAICompatibleClient:
         self.temperature_override = temperature_override
         self.capability_family = capability_family
         self.last_finish_reason: str | None = None
+        self.last_stream_completed = False
         self.last_usage: dict[str, Any] | None = None
 
     def complete(self, *, system: str, user: str, **kwargs: Any) -> str:
@@ -105,6 +106,7 @@ class OpenAICompatibleClient:
         cancel_event: Event | None = None,
         **kwargs: Any,
     ) -> Iterator[str]:
+        self.last_stream_completed = False
         payload = self._payload(system=system, user=user, stream=True, **kwargs)
         payload["stream_options"] = {"include_usage": True}
         self.last_finish_reason = None
@@ -180,6 +182,11 @@ class OpenAICompatibleClient:
             return
         if self.last_finish_reason is None and not saw_done:
             raise LLMStreamIncompleteError()
+        # A verified DONE-only tail is completion evidence independent of
+        # provider finish_reason. Do not report it as a provider "stop".
+        self.last_stream_completed = self.last_finish_reason in normal_finish_reasons or (
+            saw_done and self.last_finish_reason is None
+        )
 
     def test_connection(self) -> None:
         url = f"{self.base_url}/models"

@@ -6,8 +6,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 
-from app.llm.factory import build_llm_client, get_checker_client, resolve_model_binding
-from app.models import Chapter, ChapterDraftCandidate, CharacterEvent, SearchDocument
+from app.llm.factory import build_llm_client, resolve_model_binding
+from app.models import ChapterDraftCandidate, SearchDocument
 
 
 def _create_book(client, headers, title: str = "可靠书") -> dict:
@@ -42,7 +42,7 @@ def test_0013_migration_backfills_public_author_note_search(tmp_path, monkeypatc
         connection.commit()
     finally:
         connection.close()
-    command.upgrade(config, "head")
+    command.upgrade(config, "20260830_0013")
     engine = make_engine(database_url)
     with engine.connect() as migrated:
         body = migrated.execute(
@@ -85,7 +85,7 @@ def test_conditional_writes_reject_stale_revision_and_legacy_requests_still_work
     assert legacy.json()["title"] == "旧客户端"
 
 
-def test_chapter_character_and_event_expose_and_honor_content_revisions(client, auth_headers):
+def test_chapter_and_character_expose_and_honor_content_revisions(client, auth_headers):
     book = _create_book(client, auth_headers)
     character = client.post(
         f"/api/v1/books/{book['id']}/characters", headers=auth_headers,
@@ -115,54 +115,6 @@ def test_chapter_character_and_event_expose_and_honor_content_revisions(client, 
     assert changed_chapter.status_code == 200
     assert changed_chapter.json()["content_revision"] == 2
 
-    import app.db as db_module
-    db = db_module.SessionLocal()
-    try:
-        # Live legacy events belong to accepted, explicitly eligible history.
-        stored_chapter = db.get(Chapter, chapter["id"])
-        stored_chapter.status = "finalized"
-        stored_chapter.legacy_archive_eligible = True
-        stored_chapter.archive_status = "legacy"
-        event = CharacterEvent(
-            book_id=book["id"],
-            character_id=character["id"],
-            chapter_id=chapter["id"],
-            event_type="story",
-            event_text="第一次记录",
-        )
-        db.add(event)
-        db.commit()
-        event_id = event.id
-    finally:
-        db.close()
-
-    first_event_patch = client.patch(
-        f"/api/v1/character-events/{event_id}",
-        headers={**auth_headers, "If-Match": '"1"'},
-        json={"event_text": "第二次记录"},
-    )
-    assert first_event_patch.status_code == 200
-    assert first_event_patch.json()["content_revision"] == 2
-
-    listed_characters = client.get(f"/api/v1/books/{book['id']}/characters", headers=auth_headers)
-    assert listed_characters.status_code == 200
-    listed_event = next(
-        item
-        for listed_character in listed_characters.json()
-        if listed_character["id"] == character["id"]
-        for item in listed_character["events"]
-        if item["id"] == event_id
-    )
-    assert listed_event["content_revision"] == 2
-
-    second_event_patch = client.patch(
-        f"/api/v1/character-events/{event_id}",
-        headers={**auth_headers, "If-Match": f'"{listed_event["content_revision"]}"'},
-        json={"event_text": "第三次记录"},
-    )
-    assert second_event_patch.status_code == 200
-    assert second_event_patch.json()["content_revision"] == 3
-
 
 def test_search_indexes_visible_content_but_never_hidden_candidates(client, auth_headers):
     book = _create_book(client, auth_headers, "雨夜编年")
@@ -181,28 +133,6 @@ def test_search_indexes_visible_content_but_never_hidden_candidates(client, auth
     assert character.status_code == 201
 
     import app.db as db_module
-    db = db_module.SessionLocal()
-    try:
-        # Live legacy events belong to accepted, explicitly eligible history.
-        stored_chapter = db.get(Chapter, chapter["id"])
-        stored_chapter.status = "finalized"
-        stored_chapter.legacy_archive_eligible = True
-        stored_chapter.archive_status = "legacy"
-        event = CharacterEvent(
-            book_id=book["id"], character_id=character.json()["id"], chapter_id=chapter["id"],
-            event_type="story", event_text="旧站台重逢",
-        )
-        db.add(event)
-        db.commit()
-        event_id = event.id
-    finally:
-        db.close()
-    updated_event = client.patch(
-        f"/api/v1/character-events/{event_id}", headers={**auth_headers, "If-Match": "1"},
-        json={"event_text": "旧站台重逢"},
-    )
-    assert updated_event.status_code == 200
-
     visible = client.get("/api/v1/search", headers=auth_headers, params={"q": "灯塔"})
     assert visible.status_code == 200
     assert any(item["chapter_id"] == chapter["id"] for item in visible.json()["items"])
@@ -222,11 +152,6 @@ def test_search_indexes_visible_content_but_never_hidden_candidates(client, auth
     hidden = client.get("/api/v1/search", headers=auth_headers, params={"q": "绝密候选短语"})
     assert hidden.status_code == 200
     assert hidden.json()["items"] == []
-    legacy_event = client.get("/api/v1/search", headers=auth_headers, params={"q": "旧站台"})
-    assert any(
-        item["character_id"] == character.json()["id"] and item["chapter_id"] == chapter["id"]
-        for item in legacy_event.json()["items"]
-    )
 
     percent_book = _create_book(client, auth_headers, "完成度 100%")
     literal_percent = client.get("/api/v1/search", headers=auth_headers, params={"q": "%"})
@@ -278,12 +203,11 @@ def test_book_model_binding_overrides_global_and_runtime_client_is_frozen(client
     assert override.json()["source"] == "book"
     assert override.json()["effective_binding"]["llm_profile_id"] == book_profile["id"]
 
-    extractor = client.put(
+    retired = client.put(
         f"/api/v1/books/{book['id']}/agent-model-bindings/extractor", headers=auth_headers,
-        json={"llm_profile_id": book_profile["id"], "thinking_enabled": False, "reasoning_effort": None, "temperature": 0.1},
+        json={"llm_profile_id": book_profile["id"], "thinking_enabled": False},
     )
-    assert extractor.status_code == 200
-    assert extractor.json()["effective_binding"]["effective_thinking_enabled"] is False
+    assert retired.status_code == 404
 
     import app.db as db_module
     db = db_module.SessionLocal()
@@ -319,16 +243,18 @@ def test_book_model_override_is_resolved_before_invalid_global_binding(client, a
     )
     assert override.status_code == 200
 
-    previous = client.app.dependency_overrides.pop(get_checker_client)
-    try:
-        response = client.post(
-            f"/api/v1/chapters/{chapter['id']}/check",
-            headers={**auth_headers, "If-Match": str(chapter["content_revision"])},
-        )
-    finally:
-        client.app.dependency_overrides[get_checker_client] = previous
+    import app.db as db_module
+
+    with db_module.SessionLocal() as db:
+        binding, source = resolve_model_binding(db, "checker", book_id=book["id"])
+        assert source == "book" and binding.llm_profile_id == profile["id"]
+        assert build_llm_client(db, "checker", book_id=book["id"]).model_name == "deepseek-v4-pro"
+    response = client.post(
+        f"/api/v1/chapters/{chapter['id']}/v3/check/start",
+        headers={**auth_headers, "If-Match": str(chapter["content_revision"])},
+    )
     assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "checker_preflight_failed"
+    assert response.json()["detail"]["code"] == "empty_body"
 
 
 def test_chapter_task_actions_reject_a_stale_revision(client, auth_headers):
@@ -345,10 +271,10 @@ def test_chapter_task_actions_reject_a_stale_revision(client, auth_headers):
     assert changed.status_code == 200
     stale_headers = {**auth_headers, "If-Match": str(chapter["content_revision"])}
     for suffix, payload in (
-        ("write", {"replace_draft": False}),
-        ("check", None),
-        ("accept", {"override_checker": True}),
-        ("archive/retry", None),
+        ("v3/write", {"replace_draft": False}),
+        ("v3/check/start", None),
+        ("v3/accept", {"override_checker": True}),
+        ("reopen", None),
     ):
         request_kwargs = {"headers": stale_headers}
         if payload is not None:
@@ -360,28 +286,6 @@ def test_chapter_task_actions_reject_a_stale_revision(client, auth_headers):
 
 def test_conflict_snapshot_reads_and_profile_binding_revisions(client, auth_headers):
     book = _create_book(client, auth_headers)
-    character = client.post(
-        f"/api/v1/books/{book['id']}/characters", headers=auth_headers,
-        json={"name": "沈星", "fixed_profile": "律师"},
-    ).json()
-    chapter = client.post(
-        f"/api/v1/books/{book['id']}/chapters", headers=auth_headers,
-        json={"title": "第一章", "character_links": [{"character_id": character["id"]}]},
-    ).json()
-    import app.db as db_module
-    db = db_module.SessionLocal()
-    try:
-        event = CharacterEvent(
-            book_id=book["id"], character_id=character["id"], chapter_id=chapter["id"],
-            event_type="story", event_text="在雨中重逢",
-        )
-        db.add(event)
-        db.commit()
-        event_id = event.id
-    finally:
-        db.close()
-
-    assert client.get(f"/api/v1/character-events/{event_id}", headers=auth_headers).json()["event_text"] == "在雨中重逢"
     assert client.get("/api/v1/agent-personas/writer", headers=auth_headers).status_code == 200
     global_binding = client.get("/api/v1/agent-model-bindings/writer", headers=auth_headers)
     assert global_binding.status_code == 200

@@ -11,6 +11,9 @@ struct V2IOSRootView: View {
     @EnvironmentObject private var notices: NoticeBus
     @EnvironmentObject private var sync: ClientSyncStore
     @State private var showingSyncCenter = false
+    @State private var showingSearch = false
+    @State private var pendingChapterSearch: (chapter: ChapterSummary, hit: V2IOSChapterSearchHit?,
+                                             bookContext: UUID, navigation: UUID)?
 
     var body: some View {
         NavigationStack(path: $workspace.chapterPath) {
@@ -18,9 +21,9 @@ struct V2IOSRootView: View {
                 if session.token.v2IOSTrimmed.isEmpty {
                     V2IOSConnectionView()
                 } else if session.currentBook == nil {
-                    V2IOSBookshelfView()
+                    V2IOSBookshelfView(openSearch: { showingSearch = true })
                 } else {
-                    V2IOSChapterRailView()
+                    V2IOSChapterRailView(openSearch: { showingSearch = true })
                 }
             }
             // The book shelf and chapter rail own their root-level chrome.
@@ -43,12 +46,27 @@ struct V2IOSRootView: View {
             default: editor.persistLocalDraftIfNeeded()
             }
         }
+        .sheet(isPresented: $showingSearch, onDismiss: openPendingChapterSearch) {
+            V2IOSSearchSheet { chapter, hit in
+                pendingChapterSearch = (chapter, hit, session.bookContextID, workspace.chapterNavigationID)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showingSyncCenter) {
             V2IOSSyncCenter()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(V2DeskMetric.sheetCornerRadius)
         }
+    }
+
+    private func openPendingChapterSearch() {
+        guard let pending = pendingChapterSearch else { return }
+        pendingChapterSearch = nil
+        guard session.currentBook?.id == pending.chapter.bookId, session.bookContextID == pending.bookContext,
+              workspace.chapterNavigationID == pending.navigation else { return }
+        V2IOSSearchDestinationRequest.open(pending.chapter, hit: pending.hit, workspace: workspace)
     }
 
     private func flushPendingAndRefresh() async {
@@ -160,11 +178,12 @@ private struct V2IOSSyncCenter: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 V2DeskConflictDecisionCard(
                                     title: "\(sync.resourceLabel(for: conflict))已在另一设备更新",
-                                    detail: "本机基线版本 \(conflict.submittedRevision)，服务器当前版本 \(conflict.currentRevision)。请先对比三份内容，再明确决定。",
+                                    detail: conflict.comparisonExplanation,
                                     useServer: { serverDecision = conflict },
                                     keepLocal: { localDecision = conflict },
                                     requiresSecretReentry: conflict.requiresSecretReentry
                                 )
+                                V31LocalDraftCopyButton(conflict: conflict)
                                 if sync.automaticMergeCandidate(for: conflict) != nil {
                                     Button("合并不重叠的修改") {
                                         guard sync.queueAutomaticMerge(for: conflict) else {
@@ -218,7 +237,11 @@ private struct V2IOSSyncCenter: View {
         .confirmationDialog("采用服务器版本？", isPresented: Binding(get: { serverDecision != nil }, set: { if !$0 { serverDecision = nil } }), titleVisibility: .visible) {
             Button("采用服务器版本", role: .destructive) {
                 if let conflict = serverDecision {
-                    sync.keepServer(conflict)
+                    guard sync.keepServer(conflict) else {
+                        notices.publish("版本已变化或本机保存失败，请重新比较后重试。", critical: true)
+                        serverDecision = nil
+                        return
+                    }
                     editor.applyServerConflictDecision(conflict)
                     refreshFromServer(conflict)
                 }
@@ -226,8 +249,8 @@ private struct V2IOSSyncCenter: View {
             }
             Button("取消", role: .cancel) { serverDecision = nil }
         } message: { Text("本机未同步的这项修改会被移除，服务器版本会成为新的基线。") }
-        .confirmationDialog("保留本机版本并重新提交？", isPresented: Binding(get: { localDecision != nil }, set: { if !$0 { localDecision = nil } }), titleVisibility: .visible) {
-            Button("保留本机并重新提交") {
+        .confirmationDialog(localDecision?.serverChapterIsFinalized == true ? "用本机稿重新编辑已定稿章节？" : "保留本机版本并重新提交？", isPresented: Binding(get: { localDecision != nil }, set: { if !$0 { localDecision = nil } }), titleVisibility: .visible) {
+            Button(localDecision?.serverChapterIsFinalized == true ? "改回草稿并提交本机版本" : "保留本机并重新提交", role: localDecision?.serverChapterIsFinalized == true ? .destructive : nil) {
                 if let conflict = localDecision {
                     guard sync.keepLocal(conflict) else {
                         notices.publish("本机未能安全保存待同步内容，请保留当前页面后重试。", critical: true)
@@ -239,7 +262,11 @@ private struct V2IOSSyncCenter: View {
                 localDecision = nil
             }
             Button("取消", role: .cancel) { localDecision = nil }
-        } message: { Text("你已查看本机、服务器和共同基线。系统会使用服务器刚返回的版本作为前提重新提交，不会强制覆盖。") }
+        } message: {
+            Text(localDecision?.serverChapterIsFinalized == true
+                 ? "本机修改会替换对应的定稿内容，章节将恢复为草稿，后续章节的背景可能需要刷新。"
+                 : "将按刚才比较的服务器版本重新提交。若服务器再次更新，需要重新比较。")
+        }
     }
 
     private var currentState: V2DeskSyncPill.State {

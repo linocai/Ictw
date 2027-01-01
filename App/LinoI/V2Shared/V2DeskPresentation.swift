@@ -41,9 +41,7 @@ enum V2IOSChapterInteractionPolicy {
     }
 
     static func blocksChapterMutation(phase: ChapterWritingPhase, saving: Bool, checking: Bool) -> Bool {
-        if saving || checking || phase.isActive { return true }
-        if case .failed(_, _, let stage) = phase, stage == nil { return true }
-        return false
+        ChapterEditingPolicy.blocksMutation(phase: phase, saving: saving, checking: checking)
     }
 
     static func saveTitle(state: ChapterSaveState, online: Bool) -> String? {
@@ -98,12 +96,12 @@ enum V2DeskPrimaryAction: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .generate: "生成这一章"
+        case .generate: "生成正文"
         case .cancelGeneration: "取消任务"
         case .rerunChecker: "重新复查"
         case .openReaderBackground: "查看本章背景"
-        case .accept: "接受这一章"
-        case .acceptWithWarning: "仍然接受"
+        case .accept: "接受并定稿"
+        case .acceptWithWarning: "仍然定稿"
         case .startNewChapter: "开始新一章"
         case .retryGeneration: "重试"
         case .refreshTaskStatus: "刷新任务状态"
@@ -174,8 +172,6 @@ enum V2DeskBannerKind: Equatable, Sendable {
     case cancelled
     case generationFailed
     case checkerUnavailable
-    case archiving
-    case archiveFailed
     case localSaveNeedsAttention
     case connectionInterrupted
 }
@@ -202,6 +198,22 @@ enum V2DeskCheckerVerdict: Equatable, Sendable {
         case "suspect": self = .suspect
         case "violation": self = .violation
         default: self = .unavailable
+        }
+    }
+}
+
+enum V2DeskCheckerStatus: Equatable, Sendable {
+    case unchecked, checking, passed, issues(Int), unavailable, draftChanged, inputsChanged
+
+    var title: String {
+        switch self {
+        case .unchecked: "检查正文"
+        case .checking: "正在检查…"
+        case .passed: "检查通过"
+        case .issues(let count): count > 0 ? "发现 \(count) 个疑点 · 查看" : "有审稿疑点 · 查看"
+        case .unavailable: "检查未完成 · 重试"
+        case .draftChanged: "正文已改 · 复查"
+        case .inputsChanged: "资料已改 · 复查"
         }
     }
 }
@@ -245,51 +257,6 @@ enum CheckerEvidenceSourcePresentation {
     }
 }
 
-/// Archive uncertainties are deliberately shown as reported rather than
-/// converted into a guessed state. This formatter removes wire identifiers
-/// while retaining the person, state slot, conflicting values and recovery
-/// instruction an author can use.
-enum ArchiveDiagnosticPresentation {
-    static func title(for item: ChapterArchiveDiagnostic) -> String {
-        let names = [item.characterName, item.otherCharacterName]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let subject = names.isEmpty ? scopeLabel(item.scope) : names.joined(separator: "与")
-        let slot = slotLabel(item.slot)
-        return slot.isEmpty ? subject : "\(subject)的\(slot)"
-    }
-
-    static func variantLabel(_ variant: ChapterArchiveDiagnostic.Variant) -> String {
-        let operation: String
-        switch variant.operation {
-        case "set", "replace", "add": operation = "记录为"
-        case "remove": operation = "曾记录为"
-        default: operation = "出现过"
-        }
-        return "\(operation)：\(variant.value)"
-    }
-
-    private static func scopeLabel(_ scope: String) -> String {
-        switch scope {
-        case "character_state": return "人物状态"
-        case "relationship": return "人物关系"
-        case "chapter_state": return "本章状态"
-        default: return "这部分状态"
-        }
-    }
-
-    private static func slotLabel(_ slot: String) -> String {
-        switch slot {
-        case "relationship": return "关系"
-        case "location": return "位置"
-        case "goal": return "目标"
-        case "emotion": return "心境"
-        case "status": return "状态"
-        default: return slot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "状态项"
-        }
-    }
-}
-
 enum V2DeskEvidenceState: Equatable, Sendable {
     case none
     case current(verdict: V2DeskCheckerVerdict, issues: [V2DeskEvidenceItem])
@@ -307,24 +274,6 @@ enum V2DeskEvidenceState: Equatable, Sendable {
         if case .current = self { return true }
         return false
     }
-}
-
-struct V2DeskInactiveArchivePreview: Equatable, Sendable {
-    let status: String
-    let factCount: Int
-    let stateDeltaCount: Int
-}
-
-enum V2DeskArchiveState: Equatable, Sendable {
-    case notStarted
-    case pending
-    case complete(factCount: Int, stateDeltaCount: Int)
-    /// Facts remain usable, while an independently reported state gap or a
-    /// newer failed attempt still needs attention and recovery.
-    case usableWithAttention(factCount: Int, stateGapCount: Int, detail: String?)
-    /// Inactive previews are display-only and remain separate from active
-    /// facts. Retry capability still comes from the actual archive contract.
-    case attention(canRetry: Bool, inactivePreview: V2DeskInactiveArchivePreview?)
 }
 
 enum V2DeskChapterState: Equatable, Sendable {
@@ -357,66 +306,17 @@ enum V2DeskChapterPosition {
     }
 }
 
-/// The one sentence that reports downstream cascade impact. Reopen and
-/// rewrite both trigger the identical server-side cascade, so they must
-/// describe it with the identical sentence; keeping it here means neither
-/// confirmation can be edited without the other following.
-private enum V2DeskCascadeSentence {
-    /// `nil` when the preview came back and confirmed nothing downstream is
-    /// affected — silence is the honest answer there, and a reassuring
-    /// sentence would be indistinguishable from the failed-preview case.
-    static func make(affected: [RewriteImpactChapter], previewUnavailable: Bool) -> String? {
-        if !affected.isEmpty {
-            let numbers = affected.sorted { $0.index < $1.index }.map { String($0.index) }.joined(separator: "、")
-            return "第 \(numbers) 章的旧归档资料会标为失效。"
-        }
-        if previewUnavailable {
-            return "没能取到影响范围；这一章之后的旧归档资料可能失效。"
-        }
-        return nil
-    }
-}
-
-/// Confirmation copy for "重写本章", shared verbatim by both platforms so a
-/// destructive-sounding action is explained identically everywhere it
-/// appears. `message` is a pure function of what the backend preview found;
-/// it never guesses at cascade impact the client cannot compute on its own.
 enum V2DeskRewriteConfirmation {
-    static let title = "重写这一章？"
-
-    static func message(
-        isAccepted: Bool,
-        affected: [RewriteImpactChapter],
-        previewUnavailable: Bool
-    ) -> String {
-        var sentences: [String] = []
-        if isAccepted {
-            sentences.append("这一章会回到可编辑状态，本章已有的旧归档资料会失效。")
-        }
-        sentences.append("本章意图、标题、参考人物卡选择与备注都会保留，只重写正文。")
-        sentences.append("新稿通过程序校验后替换当前正文，随后开始审稿。校验失败会保留当前正文。")
-        if let cascade = V2DeskCascadeSentence.make(affected: affected, previewUnavailable: previewUnavailable) {
-            sentences.append(cascade)
-        }
-        return sentences.joined(separator: "\n")
-    }
+    static let title = "重新生成正文？"
+    static let message = "新稿通过程序校验后替换当前正文。取消或生成失败时保留原稿。"
 }
 
-/// Confirmation copy for "重新编辑" (reopen without regenerating). This used to
-/// be hand-written inside the macOS view while iOS carried a hard-coded older
-/// sentence, so the two platforms described the same destructive action
-/// differently and only one of them was covered by the copy tests. Reopen
-/// keeps the prose, so it deliberately omits the rewrite copy's sentences
-/// about overwriting the draft.
 enum V2DeskReopenConfirmation {
-    static let title = "重新编辑这一章？"
+    static let title = "重新编辑本章？"
 
-    static func message(affected: [RewriteImpactChapter], previewUnavailable: Bool) -> String {
-        var sentences = ["正文与本章意图会保留，这一章回到可编辑状态，本章已有的旧归档资料会失效。"]
-        if let cascade = V2DeskCascadeSentence.make(affected: affected, previewUnavailable: previewUnavailable) {
-            sentences.append(cascade)
-        }
-        return sentences.joined(separator: "\n")
+    static func message(hasLaterChapters: Bool) -> String {
+        let base = "保留正文并恢复为草稿。"
+        return hasLaterChapters ? base + "后续章节的背景可能需要更新。" : base
     }
 }
 
@@ -425,7 +325,7 @@ enum V2DeskReopenConfirmation {
 /// there is no partial-loss variant left to describe.
 enum V2DeskDeleteConfirmation {
     static let title = "删除这一章？"
-    static let message = "这一章的正文、本章意图、标题、人物卡关联、备注，以及已有的旧归档资料，都会一起删除。此操作无法撤销。"
+    static let message = "这一章的正文、Bible、标题、参考人物关联与备注会一起删除。此操作无法撤销。"
 }
 
 /// A deliberately narrow, read-only bridge. Platform views assemble it from
@@ -505,7 +405,7 @@ struct V2DeskSnapshot: Equatable, Sendable {
     let commands: V2DeskChapterCommands
     let taskBanner: V2DeskTaskBanner?
     let evidence: V2DeskEvidenceState
-    let archive: V2DeskArchiveState
+    let checkerStatus: V2DeskCheckerStatus
     let isBodyReadOnly: Bool
     /// Writing remains editable while the server job runs, per the current
     /// client/backend contract. A later result must still pass the ownership
@@ -540,7 +440,6 @@ enum V2DeskPresentation {
             hasStaleSnapshot: hasStaleSnapshot,
             hasUnavailableCurrentChecker: hasUnavailableCurrentChecker
         )
-        let archive = makeArchive(chapter?.archive)
         let primaryAction = makePrimaryAction(
             source: source,
             hasDraft: hasDraft,
@@ -573,9 +472,9 @@ enum V2DeskPresentation {
             commands: commands,
             taskBanner: taskBanner,
             evidence: evidence,
-            archive: archive,
+            checkerStatus: makeCheckerStatus(source: source, evidence: evidence, hasDraft: hasDraft),
             isBodyReadOnly: isAccepted,
-            isBodyEditableWhileGenerating: source.writingPhase.isGenerating,
+            isBodyEditableWhileGenerating: false,
             contextNeedsAttention: (chapter?.userPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
                 || hasCurrentChecker
                 || hasStaleSnapshot,
@@ -610,44 +509,23 @@ enum V2DeskPresentation {
         return .none
     }
 
-    private static func makeArchive(_ archive: ChapterArchive?) -> V2DeskArchiveState {
-        guard let archive else { return .notStarted }
-        switch archive.status {
-        case "pending", "extracting": return .pending
-        case "complete":
-            if archive.effectiveStatus == "with_state_gaps"
-                || !archive.stateUncertainties.isEmpty
-                || archive.latestAttempt?.status == "failed"
-                || archive.latestAttemptStatus == "failed" {
-                return .usableWithAttention(
-                    factCount: archive.facts.count,
-                    stateGapCount: archive.stateUncertainties.count,
-                    detail: archive.attentionSummary
-                )
-            }
-            return .complete(factCount: archive.facts.count, stateDeltaCount: archive.stateDeltaCount)
-        case "partial", "failed", "stale":
-            if archive.hasUsableMemory {
-                return .usableWithAttention(
-                    factCount: archive.facts.count,
-                    stateGapCount: archive.stateUncertainties.count,
-                    detail: archive.attentionSummary
-                )
-            }
-            // A fresh chapter can legitimately carry the Backend's placeholder
-            // `stale` archive with `can_retry == false`. It has no revision
-            // lifecycle to surface, even when an old display preview exists.
-            guard archive.canRetry else { return .notStarted }
-            let preview = archive.inactivePreview.map { inactive in
-                V2DeskInactiveArchivePreview(
-                    status: inactive.status,
-                    factCount: inactive.factCount,
-                    stateDeltaCount: inactive.stateDeltaCount
-                )
-            }
-            return .attention(canRetry: archive.canRetry, inactivePreview: preview)
-        default:
-            return .notStarted
+    private static func makeCheckerStatus(
+        source: V2DeskEditorSource, evidence: V2DeskEvidenceState, hasDraft: Bool
+    ) -> V2DeskCheckerStatus {
+        guard hasDraft else { return .unchecked }
+        if source.checkerRefreshing || source.writingPhase == .checking { return .checking }
+        if case .failed(_, _, .bibleChecking) = source.writingPhase,
+           source.checkerTarget == "visible_draft" { return .unavailable }
+        if source.checkerAppliesToVisibleDraft && source.checkerResult?.hasConcreteVerdict == false {
+            return .unavailable
+        }
+        switch evidence {
+        case .current(.passed, _): return .passed
+        case .current(_, let issues): return .issues(issues.count)
+        case .stale:
+            return source.staleCheckedSnapshot?.draftText == source.chapter?.draftText ? .inputsChanged : .draftChanged
+        case .unavailable: return .unavailable
+        case .none: return source.checkerResult?.status == "stale" ? .inputsChanged : .unchecked
         }
     }
 
@@ -661,7 +539,6 @@ enum V2DeskPresentation {
         if source.writingPhase.isGenerating { return source.canCancelJob ? .cancelGeneration : .none }
         if source.writingPhase.isActive || source.checkerRefreshing { return .none }
         if case .failed(let code, _, let stage) = source.writingPhase {
-            if stage == .extraction { return isAccepted ? .startNewChapter : .refreshTaskStatus }
             if code == "reader_background_required" || source.taskKind == "reader" && !needsSettings(code) {
                 return .openReaderBackground
             }
@@ -696,24 +573,18 @@ enum V2DeskPresentation {
         }
     }
 
-    /// The only place `canRewrite`/`canDelete` are computed. Accepted and
-    /// unaccepted chapters with prose are both rewritable — a draft that was
-    /// never accepted must not lose the ability to be rewritten just because
-    /// it already has text (that gap is exactly the capability v2 clean-room
-    /// lost). Delete never requires prose: an accidentally created blank
-    /// final chapter must still be removable.
+    /// A finalized chapter must be explicitly reopened before generation.
     private static func makeCommands(
         source: V2DeskEditorSource,
         hasDraft: Bool
     ) -> V2DeskChapterCommands {
-        V2DeskChapterCommands(
-            canRewrite: source.chapter != nil
-                && hasDraft
-                && !source.writingPhase.isActive
-                && !source.checkerRefreshing,
-            canDelete: source.chapter != nil
-                && source.isLastChapterInBook
-                && !source.writingPhase.isActive
+        let saving = source.saveState == .savingLocally || source.saveState == .savingRemotely
+        let mayChange = !source.connectionInterrupted && !ChapterEditingPolicy.blocksMutation(
+            phase: source.writingPhase, saving: saving, checking: source.checkerRefreshing
+        )
+        return V2DeskChapterCommands(
+            canRewrite: mayChange && ChapterEditingPolicy.canEdit(source.chapter) && hasDraft,
+            canDelete: mayChange && source.chapter != nil && source.isLastChapterInBook
         )
     }
 
@@ -768,7 +639,6 @@ enum V2DeskPresentation {
             )
         }
         if case .failed(let code, let message, let stage) = source.writingPhase {
-            if stage == .extraction { return nil }
             if code == "reader_background_required" {
                 return V2DeskTaskBanner(kind: .checkerUnavailable, tone: .warning,
                     text: "复查前请先刷新本章背景", action: .openReaderBackground, detail: message)
@@ -835,9 +705,6 @@ enum V2DeskPresentation {
         hasStaleSnapshot: Bool
     ) -> V2DeskChapterState {
         if source.writingPhase.isGenerating { return .generating }
-        // Extraction is independent of acceptance. Once prose is accepted,
-        // an Extractor configuration or archive failure must not erase the
-        // reader/rewriting affordances; its failure remains in the banner.
         if isAccepted { return .accepted }
         if source.writingPhase.isFailed { return .failed }
         if hasStaleSnapshot { return .needsRecheck }
